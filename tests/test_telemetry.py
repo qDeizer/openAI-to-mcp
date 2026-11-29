@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 from openmcp.codex import telemetry
 
@@ -97,6 +98,28 @@ class OtlpShapeTests(unittest.TestCase):
 
 
 class TrackerEmissionTests(unittest.TestCase):
+    def test_turn_finished_normalizes_malformed_usage(self):
+        from openmcp.codex.tracker import TelemetryTracker
+
+        tracker = TelemetryTracker(Mock(), "sid")
+        cases = (
+            ({"input_tokens": None, "output_tokens_details": None}, (0, 0, 0, 0)),
+            ({"input_tokens": "invalid", "input_tokens_details": [1],
+              "output_tokens": 7, "output_tokens_details": {"reasoning_tokens": {}}}, (0, 0, 7, 0)),
+            ([1], (0, 0, 0, 0)),
+            ({"input_tokens": "10", "cached_input_tokens": 4, "output_tokens": 7,
+              "input_tokens_details": {"cached_tokens": 2},
+              "output_tokens_details": {"reasoning_tokens": 3}}, (10, 4, 7, 3)),
+        )
+        fields = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
+        for usage, expected in cases:
+            with (self.subTest(usage=usage), patch.object(tracker, "_spawn", lambda run: run()),
+                  patch.object(tracker, "_send_analytics"), patch.object(tracker, "_send_ces"),
+                  patch.object(tracker, "_send_turn_metrics") as metrics):
+                tracker.turn_finished(thread_id="th", turn_id="tu", model="m", usage=usage)
+                counts = metrics.call_args.kwargs
+                self.assertEqual(tuple(counts[field] for field in fields), expected)
+
     def test_turn_emits_all_three_flows(self):
         """Bir tur tamamlandığında analytics + OTLP + CES akışlarının üçü de gider."""
         from openmcp.auth import Credentials

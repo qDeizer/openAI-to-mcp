@@ -20,14 +20,13 @@ proof + heartbeat) üretir.
 """
 from __future__ import annotations
 
-import base64
 import json
-import random
-import time
 from dataclasses import dataclass
 
 from openmcp.auth import Credentials
 from openmcp.auth.device import DeviceIdentity
+from openmcp.codex.proof_of_work import prepare_token as prepare_token_value
+from openmcp.codex.proof_of_work import solve
 from openmcp.errors import UpstreamError
 from openmcp.transport import http
 
@@ -99,8 +98,7 @@ class WebviewClient:
         return headers
 
     def _cookie_header(self, creds: Credentials) -> str:
-        cookies = {**self._device.cookies, **creds.cookies}
-        cookies.setdefault("oai-did", self._device.oai_did)
+        cookies = {**creds.cookies, "oai-did": self._device.oai_did}
         return "; ".join(f"{k}={v}" for k, v in cookies.items())
 
     # ------------------------------------------------------------------ sentinel
@@ -134,31 +132,8 @@ class WebviewClient:
         )
 
     def solve_proof_of_work(self, proof_of_work: dict) -> str | None:
-        """Gerçek istemcinin PoW'si: `gAAAAAB` + base64(payload) + "~S".
-
-        Algoritma uygulamadan birebir çıkarıldı (`chat-requirements` yanıtındaki
-        `proofofwork.seed`/`difficulty`): rastgele bir parmak izi vektörü kurulur,
-        `nonce` ve süre alanları güncellenir; FNV-1a hash'in hex'i `difficulty`
-        uzunluğunda önek olarak `difficulty`'den küçük/eşit olana kadar aranır.
-        Zorluk ~12 ms'de çözülür. Turnstile zorunluysa sunucu yine de token
-        vermeyebilir; bu yalnız PoW kapısını açar.
-        """
-        seed = str(proof_of_work.get("seed") or "")
-        difficulty = str(proof_of_work.get("difficulty") or "")
-        if not seed or not difficulty:
-            return None
-        try:
-            vector = _fingerprint_vector()
-            start = time.perf_counter()
-            for nonce in range(500_000):
-                vector[3] = nonce
-                vector[9] = round((time.perf_counter() - start) * 1000)
-                payload = _b64_json(vector)
-                if _fnv1a(f"{seed}{payload}")[:len(difficulty)] <= difficulty:
-                    return "gAAAAAB" + payload + "~S"
-        except (ValueError, TypeError, IndexError):
-            return None
-        return None
+        """Sentinel PoW'sini çözer (algoritma `proof_of_work` modülünde)."""
+        return solve(proof_of_work)
 
     def finalize(self, creds: Credentials, prepare_token: str | None,
                  *, proof: str | None = None, turnstile: str | None = None,
@@ -208,7 +183,7 @@ class WebviewClient:
     def chat_requirements_prepare(self, creds: Credentials, *,
                                   language: str | None = None) -> Observe | None:
         """`/sentinel/chat-requirements/prepare` → prepare_token + PoW + turnstile."""
-        token = _sentinel_prepare_token()
+        token = prepare_token_value()
         body = json.dumps({"p": token}, separators=(",", ":")).encode("utf-8")
         resp = http.request("POST", f"{CHAT_REQUIREMENTS_URL}/prepare",
                             self._headers(creds, json_body=True, language=language),
@@ -226,169 +201,6 @@ class WebviewClient:
             persona=data.get("persona"),
             proof_of_work=(pow_cfg if pow_cfg.get("required") else None),
         )
-
-    def ask(self, creds: Credentials, payload: dict, *, language: str | None = None,
-            retry_on_403: bool = True) -> dict:
-        """Tam akış: `prepare` → PoW → `finalize` → `conversation`.
-
-        Ölçülen gerçek akış (2026-12-01):
-        - `POST /sentinel/chat-requirements/prepare` gövdesi `{"p": <token>}`; yanıt
-          `prepare_token` + `proofofwork` + turnstile `dx` verir.
-        - `POST .../finalize` `{prepare_token, proofofwork}` ile **token** döndürür
-          (turnstile token'ı GEREKMEDEN — sunucu PoW'yi yeterli sayıyor).
-        - `conversation` isteğine **tek** `openai-sentinel-chat-requirements-token`
-          başlığı eklenir; başka sentinel başlığı eklenirse 403.
-
-        Yine de turnstile `dx` VM'i sunucunun ikinci (payload'dan türetilmeyen)
-        anahtarını gerektirdiği için, bu hesap/cihazda bazı istekler yine 403
-        dönebilir; o durumda `ok=False, blocked="turnstile"` döner ve çağıran
-        Codex ucuna düşer.
-        """
-        observe = self.prepare(creds, language=language)
-        token = observe.proof_token
-        proof = self.solve_proof_of_work(observe.proof_of_work) if observe.proof_of_work else None
-        if observe.prepare_token and not token:
-            try:
-                final = self.finalize(creds, observe.prepare_token, proof=proof, language=language)
-                token = final.get("token") or token
-            except UpstreamError:
-                pass   # finalize başarısızsa yine de conversation denenir
-
-        headers = self._headers(creds, json_body=True, language=language)
-        if token:
-            headers.append(("openai-sentinel-chat-requirements-token", token))
-        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        resp = http.request("POST", CONVERSATION_URL, headers, body, self._timeout)
-
-        text, conversation_id = _parse_conversation_stream(resp.body)
-        blocked = "turnstile" if resp.status == 403 else None
-        return {"status": resp.status, "text": text, "conversation_id": conversation_id,
-                "turnstile_required": observe.turnstile_required, "blocked": blocked,
-                "has_finalize_token": bool(token), "ok": resp.status == 200}
-
-
-def _sentinel_prepare_token() -> str:
-    """`prepare` gövdesindeki `p` token'ı: `gAAAAAC` + base64(parmak izi vektörü).
-
-    Uygulama bu token'ı `f()` ile üretir; aynı alan düzeni kullanılır. Sunucu
-    `dx` VM'ini bu token'ın baytlarıyla XOR'layarak şifreler — yani token
-    bizim kontrolümüzde olsa da VM'in *ikinci* anahtarı sunucudadır.
-    """
-    import os
-    vector = [
-        1920 + 1080,
-        time.strftime("%a %b %d %Y %H:%M:%S GMT%z"),
-        None,
-        random.random(),
-        WEBVIEW_UA,
-        None,
-        None,
-        "tr-TR",
-        "tr-TR,tr",
-        random.random(),
-        "hardwareConcurrency−" + str(os.cpu_count() or 8),
-        "length",
-        "length",
-        round(time.perf_counter() * 1000 % 100000, 3),
-        0,
-        "",
-        os.cpu_count() or 8,
-        int(time.time() * 1000),
-        0, 0, 0, 0, 0, 0, 0,
-    ]
-    encoded = base64.b64encode(json.dumps(vector, separators=(",", ":")).encode()).decode()
-    return "gAAAAAC" + encoded
-
-
-def _fnv1a(text: str) -> str:
-    """FNV-1a 32-bit + karıştırma; uygulamanın `_(...)` hash'i (8 hane hex)."""
-    value = 0x811c9dc5
-    for ch in text:
-        value ^= ord(ch)
-        value = (value * 0x1000193) & 0xFFFFFFFF
-    value ^= value >> 16
-    value = (value * 0x85ebca6b) & 0xFFFFFFFF
-    value ^= value >> 13
-    value = (value * 0xc2b2ae35) & 0xFFFFFFFF
-    value ^= value >> 16
-    return f"{value:08x}"
-
-
-def _b64_json(value) -> str:
-    """`_(...)`: JSON → UTF-8 → base64 (standart alfabe)."""
-    raw = json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    return base64.b64encode(raw).decode("ascii")
-
-
-def _random_choice(items: list):
-    return items[random.randrange(len(items))] if items else ""
-
-
-def _fingerprint_vector() -> list:
-    """PoW parmak izi vektörü — uygulamanın `m()` çıktısıyla aynı alan düzeni.
-
-    DOM/`performance.memory` yok; bilinmeyen alanlar null/boş. Sunucu yalnız
-    `seed` + bu vektörün base64'ünün FNV-1a önekini denetliyor (bkz.
-    `solve_proof_of_work`); alanların gerçekliği değil biçimi önemli.
-    """
-    return [
-        _SCREEN_SUM,                                  # screen.width + screen.height
-        time.strftime("%a %b %d %Y %H:%M:%S GMT%z"),  # new Date().toString()
-        None,                                         # performance.memory.jsHeapSizeLimit
-        random.random(),                              # Math.random()
-        WEBVIEW_UA,                                   # navigator.userAgent
-        None,                                         # rastgele script src (DOM yok)
-        "",                                           # data-build
-        "tr-TR",                                      # navigator.language
-        "tr-TR,tr",                                   # navigator.languages
-        random.random(),
-        "hardwareConcurrency−" + str(os_cpu_count()),
-        "length",                                     # g(Object.keys(document))
-        "length",                                     # g(Object.keys(window))
-        0.0,                                          # performance.now() — çözümde güncellenir
-        0,
-        "",                                           # URLSearchParams
-        os_cpu_count(),
-        time.time() * 1000,                           # performance.timeOrigin (ms)
-        0, 0, 0, 0, 0, 0, 0,
-    ]
-
-
-_SCREEN_SUM = 1920 + 1080
-
-
-def os_cpu_count() -> int:
-    import os
-    return os.cpu_count() or 8
-
-
-def _parse_conversation_stream(body: bytes) -> tuple[str, str | None]:
-    """Klasik `/conversation` SSE akışından nihai asistan metnini çıkarır."""
-    text = ""
-    conversation_id = None
-    for raw in body.split(b"\n"):
-        if not raw.startswith(b"data:"):
-            continue
-        payload = raw[5:].strip()
-        if payload in (b"", b"[DONE]"):
-            continue
-        try:
-            event = json.loads(payload)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        conversation_id = conversation_id or event.get("conversation_id")
-        message = event.get("message") or {}
-        if message.get("author", {}).get("role") != "assistant":
-            continue
-        parts = message.get("content", {}).get("parts", [])
-        candidate = "".join(part for part in parts if isinstance(part, str))
-        if candidate and (message.get("status") == "finished_successfully"
-                          or candidate != text):
-            text = candidate
-    return text, conversation_id
-
 
 class WebviewChat:
     """Klasik `/backend-api/conversation` üzerinden tek tur sohbet (sentinel'li).
@@ -433,23 +245,3 @@ class WebviewChat:
             return {**fb, "via": "codex_responses", "blocked": "turnstile"}
         return {"status": 403, "ok": False, "text": "", "blocked": "turnstile",
                 "via": "conversation", "model": model}
-
-
-def new_timezone_offset_min() -> int:
-    import datetime
-    offset = datetime.datetime.now().astimezone().utcoffset()
-    return int(-offset.total_seconds() // 60) if offset else 0
-
-
-def decode_jwt_account(token: str) -> str | None:
-    """Bearer JWT'den `chatgpt_account_id` claim'i (imza doğrulamasız, yalnız okuma)."""
-    if token.count(".") != 2:
-        return None
-    body = token.split(".")[1]
-    body += "=" * (-len(body) % 4)
-    try:
-        data = json.loads(base64.urlsafe_b64decode(body))
-    except (ValueError, json.JSONDecodeError):
-        return None
-    auth = data.get("https://api.openai.com/auth") or {}
-    return auth.get("chatgpt_account_id") or data.get("chatgpt_account_id")

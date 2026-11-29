@@ -85,7 +85,7 @@ def cmd_probe(args) -> None:
     c = _container()
     from openmcp.codex.probe import Variant, summarize
     names = [n.strip() for n in args.drop.split(",") if n.strip()] if args.drop else []
-    results = c.probe.ablate_headers(lambda: [], names) if names else \
+    results = c.probe.ablate_headers(names) if names else \
         [c.probe.run(Variant("baseline"))]
     for r in results:
         print(r.to_dict())

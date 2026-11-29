@@ -23,9 +23,9 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
 
 from openmcp.auth import Credentials
+from openmcp.codex.conversation_request import ConversationRequest
 from openmcp.codex.webview import CONVERSATION_URL, WebviewClient
 from openmcp.transport import http
 
@@ -77,8 +77,12 @@ class Probe:
             creds: Credentials | None = None) -> ProbeResult:
         if self._count >= self._max:
             raise RuntimeError(f"istek sınırı aşıldı ({self._max}); yeni Probe açın")
+        # Bütçeyi I/O'dan ÖNCE ayır (log yazımı başarısız olsa da sınır tutar).
+        self._count += 1
         if variant.delay_s:
             time.sleep(min(variant.delay_s, 30))
+        elif self._spacing > 0:
+            time.sleep(self._spacing)   # istekler arası gerçek aralık
         creds = creds or self._auth.credentials()
         observe = self._webview.prepare(creds)
         token = observe.proof_token
@@ -98,7 +102,7 @@ class Probe:
             headers.append(("openai-sentinel-chat-requirements-token", token))
         headers.extend(variant.extra_headers)
 
-        body = json.dumps(payload or _default_payload()).encode("utf-8")
+        body = json.dumps(payload or ConversationRequest(prompt="probe").payload()).encode("utf-8")
         t0 = time.time()
         resp = http.request("POST", CONVERSATION_URL, headers, body, 60)
         ms = int((time.time() - t0) * 1000)
@@ -107,7 +111,6 @@ class Probe:
             (OK if resp.status == 200 else OTHER)
         result = ProbeResult(variant.name, resp.status, outcome, ms, text)
         self._record(result)
-        self._count += 1
         return result
 
     def _record(self, result: ProbeResult) -> None:
@@ -129,29 +132,12 @@ class Probe:
             self._spacing = spacing
         return out
 
-    def ablate_headers(self, base_headers: Callable[[], list[tuple[str, str]]],
-                       names: list[str]) -> list[ProbeResult]:
+    def ablate_headers(self, names: list[str]) -> list[ProbeResult]:
         """Tek tek başlık çıkarıp hangisinin işaretlenmeyi getirdiğini bulur."""
         out = []
         for name in names:
             out.append(self.run(Variant(f"drop:{name}", drop_headers=(name,))))
         return out
-
-
-def _default_payload() -> dict:
-    import uuid
-    return {
-        "action": "next",
-        "messages": [{"id": str(uuid.uuid4()), "author": {"role": "user"},
-                      "content": {"content_type": "text", "parts": ["probe"]}}],
-        "parent_message_id": "client-created-root",
-        "model": "gpt-6.2-sol",
-        "timezone_offset_min": 0,
-        "history_and_training_disabled": False,
-        "conversation_mode": {"kind": "primary_assistant"},
-        "force_paragen": False,
-        "force_rate_limit": False,
-    }
 
 
 def summarize(results_path: Path) -> dict:

@@ -13,9 +13,9 @@ from pathlib import Path
 from openmcp.auth import Credentials, DeviceIdentity
 from openmcp.codex import telemetry
 from openmcp.codex.attestation import AttestationStrategy
-from openmcp.codex.probe import MARKED, OK, Probe, Variant, summarize
-from openmcp.codex.webview import WebviewClient
+from openmcp.codex.probe import MARKED, Variant, summarize
 from openmcp.config import Settings
+from openmcp.errors import UpstreamError
 from openmcp.container import Container
 
 
@@ -120,38 +120,60 @@ class Item3TelemetryTests(unittest.TestCase):
 
 
 class Item4ConversationTests(unittest.TestCase):
-    """Madde 6 (Unusual activity): prepare→PoW→finalize→tek başlık, 403'te fallback."""
+    """Madde 6: klasik uç tarayıcı çözücüyle; tarayıcı yoksa codex fallback."""
 
-    def test_prepare_finalize_single_header(self):
-        d = DeviceIdentity.from_seed("x", oai_did="did")
-        wv = WebviewClient(d)
-        creds = Credentials(access_token="t", account_id="a", is_chatgpt=True)
+    def test_browser_solver_path_returns_conversation(self):
         import openmcp.codex.webview as mod
-        calls = []
-        sse = b'data: {"message":{"author":{"role":"assistant"},"content":{"parts":["ok"]},"status":"finished_successfully"}}\n'
 
-        def fake(method, url, headers, body=None, timeout=60):
-            calls.append((url, [h for h, _ in headers]))
-            if url.endswith("/heartbeat"):
-                return _FakeResp(200, b"{}", {"status": "OK"})
-            if url.endswith("/chat-requirements/prepare"):
-                return _FakeResp(200, b"t", {"prepare_token": "p",
-                                             "proofofwork": {"required": True, "seed": "0.1",
-                                                             "difficulty": "07a120"},
-                                             "turnstile": {"required": True}})
-            if url.endswith("/finalize"):
-                return _FakeResp(200, b"t", {"token": "FINAL"})
-            return _FakeResp(200, sse)
-        orig = mod.http.request
-        mod.http.request = fake
+        class _Solver:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def conversation(self, token, prompt, *, model="auto"):
+                return {"status": 200, "text": "ok", "conversation_id": "c1",
+                        "persona": "chatgpt-paid", "turnstile": True}
+
+        class _Auth:
+            def credentials(self, account=None): 
+                return Credentials(access_token="t", is_chatgpt=True)
+
+        import openmcp.codex.browser_solver as bsm
+        orig_cls = bsm.BrowserSolver
+        bsm.BrowserSolver = _Solver
         try:
-            res = wv.ask(creds, {"action": "next"})
+            chat = mod.WebviewChat(_Auth(), webview=None, fallback=None)
+            res = chat.ask("selam")
         finally:
-            mod.http.request = orig
+            bsm.BrowserSolver = orig_cls
+        self.assertEqual(res["via"], "conversation")
         self.assertEqual(res["status"], 200)
-        conv = [h for u, h in calls if u.endswith("/backend-api/conversation")][0]
-        sentinel = [h for h in conv if h.startswith("openai-sentinel-")]
-        self.assertEqual(sentinel, ["openai-sentinel-chat-requirements-token"])
+        self.assertEqual(res["text"], "ok")
+
+    def test_fallback_when_browser_fails(self):
+        import openmcp.codex.webview as mod
+        import openmcp.codex.browser_solver as bsm
+
+        class _Boom:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): raise UpstreamError("no browser")
+            def __exit__(self, *a): return False
+
+        class _Auth:
+            def credentials(self, account=None):
+                return Credentials(access_token="t", is_chatgpt=True)
+
+        def fallback(prompt, *, model, account, system):
+            return {"status": 200, "ok": True, "text": "fb", "model": model}
+
+        orig = bsm.BrowserSolver
+        bsm.BrowserSolver = _Boom
+        try:
+            chat = mod.WebviewChat(_Auth(), webview=None, fallback=fallback)
+            res = chat.ask("selam")
+        finally:
+            bsm.BrowserSolver = orig
+        self.assertEqual(res["via"], "codex_responses")
+        self.assertEqual(res["text"], "fb")
 
 
 class Item5ProbeTests(unittest.TestCase):

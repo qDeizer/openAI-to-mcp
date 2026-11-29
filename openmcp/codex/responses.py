@@ -104,21 +104,27 @@ class SseTransport:
         if creds.cookies:
             headers.append(("cookie", creds.cookie_header()))
         body = json.dumps({**request, "stream": True}, ensure_ascii=False).encode("utf-8")
+        terminal_seen = False
         try:
             for line in http.stream_lines("POST", HTTP_URL, headers, body, timeout):
                 if not line.startswith("data:"):
                     continue
                 payload = line[5:].strip()
                 if payload == "[DONE]":
-                    return
+                    break
                 try:
-                    yield json.loads(payload)
+                    event = json.loads(payload)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(event, dict) and event.get("type") in TERMINAL_EVENTS:
+                    terminal_seen = True
+                yield event
         except UpstreamError as exc:
             if exc.status in (401, 403):
                 raise _AuthRejected() from exc
             raise
+        if not terminal_seen:
+            raise UpstreamError("stream ended without terminal event")
 
 
 @dataclass
@@ -479,15 +485,21 @@ class ResponsesClient:
         try:
             for index, name in enumerate(order):
                 started = False
+                terminal_seen = False
                 try:
                     for event in self._with_auth_retry(self._transports[name], request, account,
                                                        session_id, timeout):
                         started = True
-                        if event.get("type") == "response.completed":
+                        kind = event.get("type")
+                        if kind in TERMINAL_EVENTS:
+                            terminal_seen = True
+                        if kind == "response.completed":
                             completed = True
                             self._emit_turn(session_id, turn_id, model, effort,
                                             event.get("response") or {}, started_ms)
                         yield name, event
+                    if not terminal_seen:
+                        raise UpstreamError("stream ended without terminal event")
                     return
                 except TransportUnavailable:
                     if started or index == len(order) - 1:

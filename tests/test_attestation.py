@@ -6,8 +6,10 @@ Gerçek örnek: mitm kaydındaki 7 Windows attestation'ı da aynı yapıyı taş
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from openmcp.codex.attestation import (
+    AttestationStrategy,
     S_MALFORMED_RESPONSE,
     S_OK,
     S_REQUEST_CANCELED,
@@ -38,6 +40,13 @@ CAPTURED_SIGNALS = Signals(
 
 
 class EncodingTests(unittest.TestCase):
+    def test_macos_arm64_header_reports_native_unsupported(self):
+        with patch("openmcp.codex.attestation.build_signals", return_value=CAPTURED_SIGNALS):
+            strategy = AttestationStrategy(app_session_id=CAPTURED_SIGNALS.app_session_id,
+                                           platform="darwin", arch="arm64")
+        expected = envelope(S_OK, encode_payload(error_code=3, signals=CAPTURED_SIGNALS))
+        self.assertEqual(strategy.header(chatgpt_auth=True), expected)
+
     def test_inner_payload_matches_capture_byte_for_byte(self):
         payload = encode_payload(error_code=1, signals=CAPTURED_SIGNALS)
         expected = CAPTURED_HEADER.split('"t":"', 1)[1].rstrip('"}')

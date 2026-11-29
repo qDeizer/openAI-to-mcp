@@ -98,18 +98,7 @@ class AuthService:
             return {}
         cookies = {**old, **received}
         self.store.save_cookies(account_id, cookies)
-        self._remember_device_cookies(cookies)
         return cookies
-
-    def _remember_device_cookies(self, cookies: dict[str, str]) -> None:
-        """Gerçek `Set-Cookie` değerlerini cihaz kimliğine işle (oai-did çerezi dahil)."""
-        if self._device is None:
-            return
-        try:
-            identity = self._device.load()
-            self._device.save(identity.with_cookies(cookies))
-        except (OSError, ValueError):
-            pass
 
     # ------------------------------------------------------------------ görünüm
     def public_accounts(self) -> list[dict]:

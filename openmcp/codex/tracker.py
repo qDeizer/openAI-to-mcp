@@ -35,7 +35,6 @@ class TelemetryTracker:
         self._open_threads: set[str] = set()
         self._counter_start_ns = int(time.time() * 1_000_000_000)
         self._process_start_ns = self._counter_start_ns
-        self._turn_count = 0
         self._heartbeat_started = False
 
     # ------------------------------------------------------------------ genel
@@ -119,12 +118,25 @@ class TelemetryTracker:
                       started_at: int | None = None, completed_at: int | None = None,
                       tool_count: int = 0, status: str = "completed",
                       reasoning_effort: str | None = None) -> None:
-        usage = usage or {}
-        input_tokens = int(usage.get("input_tokens") or 0)
-        cached = int(usage.get("cached_input_tokens") or usage.get("input_tokens_details", {}).get("cached_tokens") or 0)
-        output_tokens = int(usage.get("output_tokens") or 0)
-        reasoning = int(usage.get("reasoning_output_tokens")
-                        or usage.get("output_tokens_details", {}).get("reasoning_tokens") or 0)
+        def token_count(value: object) -> int:
+            try:
+                return int(value or 0)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+
+        try:
+            usage = usage if isinstance(usage, dict) else {}
+            input_details = usage.get("input_tokens_details")
+            output_details = usage.get("output_tokens_details")
+            input_details = input_details if isinstance(input_details, dict) else {}
+            output_details = output_details if isinstance(output_details, dict) else {}
+
+            input_tokens = token_count(usage.get("input_tokens"))
+            cached = token_count(usage.get("cached_input_tokens") or input_details.get("cached_tokens"))
+            output_tokens = token_count(usage.get("output_tokens"))
+            reasoning = token_count(usage.get("reasoning_output_tokens") or output_details.get("reasoning_tokens"))
+        except Exception:
+            input_tokens = cached = output_tokens = reasoning = 0
 
         def run():
             self._send_analytics([telemetry.turn_event(

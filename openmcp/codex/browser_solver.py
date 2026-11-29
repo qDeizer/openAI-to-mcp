@@ -23,13 +23,17 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
 import urllib.request
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
+from openmcp.codex.conversation_parse import parse_conversation_stream
+from openmcp.codex.conversation_request import ConversationRequest
 from openmcp.errors import UpstreamError
 
 # Modül ve runtime, paket içinde gömülü (app.asar'dan birebir çıkarılmış).
@@ -74,7 +78,8 @@ class SolvedHeaders:
 class BrowserSolver:
     """Headless Chromium üzerinde birebir sentinel modülünü çalıştırır."""
 
-    def __init__(self, *, port: int = 9444, timeout: float = 60):
+    def __init__(self, *, port: int | None = None, timeout: float = 60):
+        self._requested_port = port
         self._port = port
         self._timeout = timeout
         self._proc: subprocess.Popen | None = None
@@ -91,26 +96,57 @@ class BrowserSolver:
         self.close()
 
     def start(self) -> None:
-        if self._proc is not None:
+        if self._proc is not None and self._proc.poll() is None:
             return
+        self.close()
         browser = find_browser()
         if browser is None:
             raise UpstreamError("turnstile için Edge/Chrome bulunamadı")
         self._profile = tempfile.mkdtemp(prefix="openmcp-cdp-")
-        args = [browser, "--headless=new", f"--remote-debugging-port={self._port}",
-                f"--user-data-dir={self._profile}", "--no-first-run", "--disable-gpu",
-                "--no-default-browser-check", "about:blank"]
-        self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self._wait_for_cdp()
+        try:
+            stderr_path = Path(self._profile) / "cdp.stderr"
+            with stderr_path.open("wb") as stderr:
+                port = self._requested_port
+                if not port:
+                    with socket.socket() as listener:
+                        listener.bind(("127.0.0.1", 0))
+                        port = listener.getsockname()[1]
+                self._port = port
+                args = [browser, "--headless=new", f"--remote-debugging-port={port}",
+                        f"--user-data-dir={self._profile}", "--no-first-run", "--disable-gpu",
+                        "--no-default-browser-check", "about:blank"]
+                self._proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=stderr)
+            self._wait_for_cdp(stderr_path)
+        except BaseException:
+            self.close()
+            raise
 
-    def _wait_for_cdp(self) -> None:
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{self._port}/json/version", timeout=2)
-                return
-            except OSError:
-                time.sleep(0.3)
+    def _require_browser_running(self) -> None:
+        if self._proc is None or self._proc.poll() is not None:
+            raise UpstreamError("headless tarayıcı çalışmıyor")
+
+    def _wait_for_cdp(self, stderr_path: Path) -> None:
+        address = f"127.0.0.1:{self._port}"
+        prefix = b"DevTools listening on "
+        announcement = prefix + f"ws://{address}/devtools/browser/".encode()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            self._require_browser_running()
+            # Match Chromium's own announcement to catch a port claimed between bind and launch.
+            announced = next((line for line in stderr_path.read_bytes().splitlines()
+                              if line.startswith(announcement)), None)
+            if announced:
+                try:
+                    with urllib.request.urlopen(f"http://{address}/json/version", timeout=2) as response:
+                        browser_ws = json.load(response).get("webSocketDebuggerUrl")
+                except (OSError, ValueError):
+                    pass
+                else:
+                    self._require_browser_running()
+                    if isinstance(browser_ws, str) and prefix + browser_ws.encode() == announced:
+                        return
+                    raise UpstreamError("CDP başlatılan tarayıcıya ait değil")
+            time.sleep(0.3)
         raise UpstreamError("headless tarayıcı CDP başlamadı")
 
     def close(self) -> None:
@@ -121,60 +157,82 @@ class BrowserSolver:
                 pass
             self._ws = None
         if self._proc is not None:
+            if self._proc.poll() is None:
+                with suppress(ProcessLookupError):
+                    self._proc.terminate()
             try:
-                self._proc.terminate()
                 self._proc.wait(timeout=5)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    self._proc.kill()
+                self._proc.wait()
             self._proc = None
         if self._profile:
-            shutil.rmtree(self._profile, ignore_errors=True)
+            with suppress(FileNotFoundError):
+                shutil.rmtree(self._profile)
             self._profile = None
 
     # ------------------------------------------------------------------ CDP
     def _page_ws(self) -> str:
-        tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{self._port}/json", timeout=5))
+        with urllib.request.urlopen(f"http://127.0.0.1:{self._port}/json", timeout=5) as response:
+            tabs = json.load(response)
         pages = [t for t in tabs if t.get("type") == "page"]
         if pages:
             return pages[0]["webSocketDebuggerUrl"]
         req = urllib.request.Request(
             f"http://127.0.0.1:{self._port}/json/new?https://chatgpt.com/", method="PUT")
-        tab = json.load(urllib.request.urlopen(req, timeout=10))
-        return tab["webSocketDebuggerUrl"]
+        with urllib.request.urlopen(req, timeout=10) as response:
+            return json.load(response)["webSocketDebuggerUrl"]
 
     def _connect(self):
         import websocket
+        self._require_browser_running()
         if self._ws is not None:
             return self._ws
-        ws = websocket.create_connection(self._page_ws(), timeout=self._timeout + 30)
-        ws.send(json.dumps({"id": 1, "method": "Page.enable"}))
-        ws.send(json.dumps({"id": 3, "method": "Page.navigate",
-                            "params": {"url": "https://chatgpt.com/"}}))
-        # origin gerçekten chatgpt.com olana kadar bekle (yükleme olayına güvenme)
-        deadline = time.time() + 20
-        while time.time() < deadline:
-            try:
-                origin = self._eval(ws, "location.origin", deadline=deadline)
-            except UpstreamError:
-                origin = None
-            if origin == "https://chatgpt.com":
-                self._ws = ws
-                return ws
-            time.sleep(0.5)
-        self._ws = ws
-        return ws
+        page_ws = self._page_ws()
+        self._require_browser_running()
+        ws = websocket.create_connection(page_ws, timeout=20)
+        try:
+            self._require_browser_running()
+            deadline = time.monotonic() + 20
+            ws.send(json.dumps({"id": 1, "method": "Page.enable"}))
+            ws.send(json.dumps({"id": 3, "method": "Page.navigate",
+                                "params": {"url": "https://chatgpt.com/"}}))
+            while time.monotonic() < deadline:
+                try:
+                    origin = self._eval(ws, "location.origin", deadline=deadline)
+                except UpstreamError:
+                    origin = None
+                if origin == "https://chatgpt.com":
+                    self._ws = ws
+                    return ws
+                time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+            raise UpstreamError("tarayıcı origin doğrulanamadı: https://chatgpt.com")
+        except BaseException:
+            with suppress(Exception):
+                ws.close()
+            raise
 
     def _eval(self, ws, expr: str, *, deadline: float | None = None):
-        ws.send(json.dumps({"id": 7, "method": "Runtime.evaluate",
+        self._msg_id += 1
+        req_id = self._msg_id
+        end = deadline if deadline is not None else time.monotonic() + 10
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise UpstreamError("tarayıcı eval zaman aşımı")
+        ws.settimeout(remaining)
+        ws.send(json.dumps({"id": req_id, "method": "Runtime.evaluate",
                             "params": {"expression": expr, "returnByValue": True}}))
-        end = deadline or (time.time() + 10)
-        while time.time() < end:
+        remaining = end - time.monotonic()
+        while remaining > 0:
             try:
+                ws.settimeout(remaining)
                 msg = json.loads(ws.recv())
             except Exception:
                 raise UpstreamError("tarayıcı bağlantısı koptu")
-            if msg.get("id") == 7:
+            if msg.get("id") == req_id:
                 return msg.get("result", {}).get("result", {}).get("value")
+            remaining = end - time.monotonic()
         raise UpstreamError("tarayıcı eval zaman aşımı")
 
     def _rpc(self, ws, expr: str, *, await_promise: bool = True,
@@ -234,20 +292,18 @@ class BrowserSolver:
                      timeout_s: float = 60) -> dict:
         """Tek tur klasik sohbet: solve + POST /backend-api/conversation, metni döndürür."""
         headers = self.solve(access_token)
-        token_js = json.dumps(access_token)
-        prompt_js = json.dumps(prompt)
-        model_js = json.dumps(model)
-        parent_js = json.dumps(parent_message_id)
+        request = ConversationRequest(prompt=prompt, model=model,
+                                      parent_message_id=parent_message_id)
         expr = (
             "(async()=>{"
-            "const M={id:crypto.randomUUID(),author:{role:'user'},"
-            "content:{content_type:'text',parts:[" + prompt_js + "]}};"
+            "const M=" + json.dumps(request.message()) + ";"
             f"const H={{'content-type':'application/json','accept':'text/event-stream',"
-            f"'authorization':'Bearer '+({token_js}),"
+            f"'authorization':'Bearer '+({json.dumps(access_token)}),"
             "...(" + json.dumps(headers.headers) + ")};"
             "const r=await fetch('/backend-api/conversation',{method:'POST',headers:H,"
             "credentials:'include',body:JSON.stringify({action:'next',messages:[M],"
-            f"parent_message_id:{parent_js},model:{model_js}" + "})});"
+            f"parent_message_id:{json.dumps(request.parent_message_id)},"
+            f"model:{json.dumps(request.model)}" + "})});"
             "const st=r.status; const rd=r.body.getReader(); let acc='';"
             f"const t0=Date.now(); const LIM={int(timeout_s*1000)};"
             "while(true){const q=await rd.read(); if(q.done)break;"
@@ -260,35 +316,7 @@ class BrowserSolver:
         if not raw:
             raise UpstreamError("conversation yanıtı boş")
         data = json.loads(raw)
-        text, conversation_id = _parse_sse(data.get("body") or "")
-        return {"status": data.get("status"), "text": text,
-                "conversation_id": conversation_id, "persona": headers.persona,
+        reply = parse_conversation_stream(data.get("body") or "")
+        return {"status": data.get("status"), "text": reply.text,
+                "conversation_id": reply.conversation_id, "persona": headers.persona,
                 "turnstile": headers.has_turnstile}
-
-
-def _parse_sse(body: str) -> tuple[str, str | None]:
-    """Klasik `/conversation` SSE akışından nihai asistan metnini çıkarır."""
-    text = ""
-    conversation_id = None
-    for line in body.split("\n"):
-        if not line.startswith("data:"):
-            continue
-        payload = line[5:].strip()
-        if payload in ("", "[DONE]"):
-            continue
-        try:
-            event = json.loads(payload)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        conversation_id = conversation_id or event.get("conversation_id")
-        message = event.get("message") or {}
-        if (message.get("author") or {}).get("role") != "assistant":
-            continue
-        parts = (message.get("content") or {}).get("parts") or []
-        candidate = "".join(p for p in parts if isinstance(p, str))
-        if candidate and (message.get("status") == "finished_successfully"
-                          or candidate != text):
-            text = candidate
-    return text, conversation_id

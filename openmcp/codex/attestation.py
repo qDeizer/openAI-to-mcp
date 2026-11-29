@@ -266,6 +266,8 @@ class AttestationStrategy:
         if not chatgpt_auth:
             return None
         error_code = self._error_code()
+        if error_code is None:
+            error_code = ERROR_NATIVE_UNSUPPORTED
         payload = encode_payload(error_code=error_code, bundle_id=self._bundle,
                                  signals=self._signals)
         return envelope(S_OK, payload)

@@ -1,14 +1,17 @@
 """Cihaz kimliği (reproducible) ve webview sentinel akışı testleri."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
-from openmcp.auth import Credentials
+from openmcp.auth import AccountStore, AuthService, Credentials, TokenSet
 from openmcp.auth.device import DeviceIdentity, DeviceStore
 from openmcp.codex.webview import (CHAT_REQUIREMENTS_URL, CONVERSATION_URL, HEARTBEAT_URL,
                                    Observe, WebviewClient)
+from tests.helpers import token
 
 
 class ReproducibleIdentityTests(unittest.TestCase):
@@ -23,7 +26,6 @@ class ReproducibleIdentityTests(unittest.TestCase):
                             DeviceIdentity.from_seed("b").oai_did)
 
     def test_uuid_shape(self):
-        import re
         ident = DeviceIdentity.from_seed("x")
         pat = r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         self.assertRegex(ident.installation_id, pat)
@@ -43,10 +45,19 @@ class ReproducibleIdentityTests(unittest.TestCase):
             store = DeviceStore(Path(d) / "identity.json", seed="fixed")
             self.assertEqual(store.load().oai_did, DeviceIdentity.from_seed("fixed").oai_did)
 
-    def test_cookies_include_oai_did(self):
-        ident = DeviceIdentity.from_seed("y").with_cookies({"_cf_bm": "z"})
-        self.assertEqual(ident.cookies["oai-did"], ident.oai_did)
-        self.assertIn("oai-did=", ident.cookie_header())
+    def test_device_store_round_trip_drops_legacy_cookies(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "identity.json"
+            identity = {"seed": "legacy", "installation_id": "legacy-install", "oai_did": "legacy-did"}
+            path.write_text(json.dumps({**identity, "cookies": {"session": "legacy-session"}}),
+                            encoding="utf-8")
+            store = DeviceStore(path)
+            loaded = store.load()
+            self.assertEqual(vars(loaded), identity)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), identity)
+            store.save(loaded)
+            self.assertEqual(store.load(), loaded)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), identity)
 
 
 class CredentialsDeviceTests(unittest.TestCase):
@@ -87,6 +98,32 @@ class WebviewFlowTests(unittest.TestCase):
                      "originator", "x-openai-web-frontend", "x-openai-codex-window-type",
                      "baggage", "sentry-trace", "user-agent", "cookie", "accept-encoding"):
             self.assertIn(need, names)
+
+    def test_cookie_header_isolates_accounts_after_cookie_renewal(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            accounts = AccountStore(root / "accounts.json", root / "auth.json", root / "cookies.json")
+            devices = DeviceStore(root / "identity.json")
+            oauth = Mock()
+            cookie_a = token()
+            cookie_b = token(email="b@example.test")
+            oauth.fetch_session_cookies.side_effect = [
+                (200, {"__oailb": cookie_a, "a-session": "A", "oai-did": "account-did"}),
+                (200, {"__oailb": cookie_b, "b-session": "B"}),
+            ]
+            auth = AuthService(accounts, oauth, devices)
+            account_a = accounts.add(TokenSet(access_token=token(), account_id="a"))
+            account_b = accounts.add(TokenSet(access_token=token(), account_id="b"))
+            auth.renew_cookies(account_a)
+            auth.renew_cookies(account_b)
+            device = devices.load()
+            client = WebviewClient(device)
+            header = dict(client._headers(auth.credentials(account_a)))["cookie"]
+            self.assertCountEqual(header.split("; "), [f"__oailb={cookie_a}", "a-session=A",
+                                                        f"oai-did={device.oai_did}"])
+            header = dict(client._headers(auth.credentials(account_b)))["cookie"]
+            self.assertCountEqual(header.split("; "), [f"__oailb={cookie_b}", "b-session=B",
+                                                        f"oai-did={device.oai_did}"])
 
     def test_webview_frontend_header(self):
         h = dict(self.client._headers(self.creds))
@@ -138,110 +175,15 @@ class WebviewFlowTests(unittest.TestCase):
         finally:
             wv.http.request = original
 
-    def test_ask_flow_prepare_and_parse(self):
-        """prepare → conversation; SSE'den nihai metin ve conversation_id çıkar."""
-        import json as _json
-        import openmcp.codex.webview as wv
-
-        def line(obj):
-            return ("data: " + _json.dumps(obj) + "\n").encode()
-        sse = (line({"message": {"author": {"role": "assistant"},
-                                 "content": {"parts": ["taslak"]}, "status": "in_progress"},
-                     "conversation_id": "c1"})
-               + line({"message": {"author": {"role": "assistant"},
-                                   "content": {"parts": ["son yanit"]},
-                                   "status": "finished_successfully"}, "conversation_id": "c1"})
-               + b"data: [DONE]\n")
-        calls = []
-
-        def fake(method, url, headers, body=None, timeout=60):
-            calls.append(url)
-            if url.endswith("/sentinel/heartbeat"):
-                return _FakeResponse(200, b"{}", {"status": "OK"})
-            if url.endswith("/sentinel/chat-requirements/prepare"):
-                return _FakeResponse(200, b"t", {"prepare_token": "prep", "proofofwork": {"required": True, "seed": "0.1", "difficulty": "07a120"}, "turnstile": {"required": True}})
-            if url.endswith("/sentinel/chat-requirements"):
-                return _FakeResponse(200, b"t", {"token": "P", "turnstile": {"required": False}})
-            return _FakeResponse(200, sse)
-
-        original = wv.http.request
-        wv.http.request = fake
-        try:
-            res = self.client.ask(self.creds, {"action": "next"})
-        finally:
-            wv.http.request = original
-        self.assertEqual(res["text"], "son yanit")
-        self.assertEqual(res["conversation_id"], "c1")
-        self.assertTrue(any("sentinel/heartbeat" in u for u in calls))
-        self.assertTrue(any("chat-requirements/prepare" in u for u in calls))
-        self.assertTrue(any(u.endswith("/backend-api/conversation") for u in calls))
-
-    def test_ask_succeeds_after_prepare_when_no_turnstile(self):
-        """Turnstile yoksa prepare/finalize token'ı ile tek conversation çağrısı 200 döner."""
-        import openmcp.codex.webview as wv
-        attempts = {"conversation": 0}
-
-        def fake(method, url, headers, body=None, timeout=60):
-            if url.endswith("/sentinel/heartbeat"):
-                return _FakeResponse(200, b"{}", {"status": "OK"})
-            if url.endswith("/sentinel/chat-requirements/prepare") or url.endswith("/sentinel/chat-requirements/finalize"):
-                return _FakeResponse(200, b"t", {"token": "P", "turnstile": {"required": False}})
-            if url.endswith("/sentinel/chat-requirements"):
-                return _FakeResponse(200, b"t", {"token": "P", "turnstile": {"required": False}})
-            attempts["conversation"] += 1
-            return _FakeResponse(200, b'data: {"message":{"author":{"role":"assistant"},'
-                                       b'"content":{"parts":["ok"]},"status":"finished_successfully"}}\n')
-
-        original = wv.http.request
-        wv.http.request = fake
-        try:
-            res = self.client.ask(self.creds, {"action": "next"})
-        finally:
-            wv.http.request = original
-        self.assertEqual(attempts["conversation"], 1)   # körlemesine 403 tekrarı YOK
-        self.assertEqual(res["text"], "ok")
-        self.assertTrue(res["has_finalize_token"])
-
-    def test_turnstile_blocks_classic_path(self):
-        """Turnstile zorunlu → 403, retry yok, blocked='turnstile' (gerçek davranış: 403)."""
-        import openmcp.codex.webview as wv
-        attempts = {"conversation": 0}
-
-        def fake(method, url, headers, body=None, timeout=60):
-            if url.endswith("/sentinel/heartbeat"):
-                return _FakeResponse(200, b"{}", {"status": "OK"})
-            if url.endswith("/sentinel/chat-requirements/prepare"):
-                return _FakeResponse(200, b"t", {"prepare_token": "prep",
-                                                 "turnstile": {"required": True},
-                                                 "proofofwork": {"required": True,
-                                                                 "seed": "0.1", "difficulty": "07a120"}})
-            if url.endswith("/sentinel/chat-requirements/finalize"):
-                return _FakeResponse(200, b"t", {"token": "P"})
-            if url.endswith("/sentinel/chat-requirements"):
-                return _FakeResponse(200, b"t", {"token": "P", "turnstile": {"required": True}})
-            attempts["conversation"] += 1
-            return _FakeResponse(403, b"unusual")
-
-        original = wv.http.request
-        wv.http.request = fake
-        try:
-            res = self.client.ask(self.creds, {"action": "next"})
-        finally:
-            wv.http.request = original
-        self.assertEqual(attempts["conversation"], 1)   # turnstile varken 403 tekrar DENENMEZ
-        self.assertEqual(res["status"], 403)
-        self.assertEqual(res["blocked"], "turnstile")
-        self.assertFalse(res["ok"])
-
     def test_proof_of_work_solution_shape(self):
         """Gerçek PoW: gAAAAAB + base64 + ~S; hash öneki difficulty'den küçük."""
-        from openmcp.codex.webview import _b64_json, _fnv1a
+        from openmcp.codex.proof_of_work import fnv1a
         powv = self.client.solve_proof_of_work({"seed": "0.21924811777753617", "difficulty": "07a120"})
         self.assertIsNotNone(powv)
         self.assertTrue(powv.startswith("gAAAAAB"))
         self.assertTrue(powv.endswith("~S"))
         body = powv[len("gAAAAAB"):-2]
-        self.assertTrue(_fnv1a(f"0.21924811777753617{body}")[:6] <= "07a120")
+        self.assertTrue(fnv1a(f"0.21924811777753617{body}")[:6] <= "07a120")
 
 
 if __name__ == "__main__":

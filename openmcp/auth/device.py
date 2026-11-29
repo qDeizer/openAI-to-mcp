@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import os
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from openmcp.util.files import read_json, write_json
@@ -38,12 +38,11 @@ def _uuid_from_seed(seed: str, kind: str) -> str:
 
 @dataclass
 class DeviceIdentity:
-    """Bir kurulumun sabit cihaz kimlikleri ve oturum çerezleri."""
+    """Bir kurulumun sabit cihaz kimlikleri."""
 
     installation_id: str
     oai_did: str
     seed: str
-    cookies: dict[str, str] = field(default_factory=dict)
 
     # ------------------------------------------------------------------ türetme
     @classmethod
@@ -60,29 +59,16 @@ class DeviceIdentity:
     def random(cls, *, seed: str | None = None) -> "DeviceIdentity":
         return cls.from_seed(seed or uuid.uuid4().hex)
 
-    # ------------------------------------------------------------------ çerezler
-    def with_cookies(self, cookies: dict[str, str]) -> "DeviceIdentity":
-        merged = {**self.cookies, **{k: v for k, v in cookies.items() if v}}
-        # oai-did çerezi başlıktaki cihaz kimliğiyle tutarlı olmalı.
-        merged.setdefault("oai-did", self.oai_did)
-        return DeviceIdentity(self.installation_id, self.oai_did, self.seed, merged)
-
-    def cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self.cookies.items())
-
     # ------------------------------------------------------------------ başlıklar
     def headers(self) -> list[tuple[str, str]]:
         """Cihaz kimliğini taşıyan başlıklar (kayıttaki adlar ve sıra)."""
-        headers = [("oai-did", self.oai_did)]
-        if self.cookies:
-            headers.append(("cookie", self.cookie_header()))
-        return headers
+        return [("oai-did", self.oai_did)]
 
 
 # ---------------------------------------------------------------------- kalıcı depo
 
 class DeviceStore:
-    """`identity.json`: tohum + kimlikler + çerezler; diske atomik yazılır.
+    """`identity.json`: tohum ve kimlikler diske atomik yazılır.
 
     Aynı tohum → aynı `installation_id`/`oai-did`. Tohum verilmezse ilk açılışta
     rastgele üretilir ve korunur, böylece kimlik oturumlar arası sabit kalır.
@@ -111,7 +97,6 @@ class DeviceStore:
                                                 oai_did=data.get("oai_did"))
         else:
             identity = DeviceIdentity.from_seed(uuid.uuid4().hex, installation_id=installation)
-        identity = identity.with_cookies(data.get("cookies") or {})
         self.save(identity)
         return identity
 
@@ -120,7 +105,6 @@ class DeviceStore:
             "seed": identity.seed,
             "installation_id": identity.installation_id,
             "oai_did": identity.oai_did,
-            "cookies": identity.cookies,
         }, private=True)
 
     # ------------------------------------------------------------------ ortamdan
