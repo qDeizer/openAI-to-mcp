@@ -22,6 +22,7 @@ from openmcp.proxy import openai_chat
 from openmcp.proxy.account import remaining_percent
 from openmcp.realtime.live import VoiceSessions, normalize_sdp
 from openmcp.realtime.relay import upstream_query
+from openmcp.realtime.sideband import ASSISTANT_TOOL, history_items
 from openmcp.server import ApiKeyGuard, Mux
 from openmcp.web.http_app import Request, Response, Router
 from openmcp.web.websocket import ConnectionClosed, WebSocket, accept_key
@@ -217,6 +218,45 @@ class RealtimeTests(unittest.TestCase):
         self.assertEqual(sent["session"]["delegation"], {"type": "client"})
         self.assertEqual(sent["session"]["model"], "gpt-live-1")
         self.assertEqual((result["answer"], result["session_id"]), ("v=0 answer", "live_1"))
+
+
+class RealtimeVoiceTests(unittest.TestCase):
+    def _sessions(self, status=201):
+        up, agent = Mock(), Mock()
+        up.request.return_value = SimpleNamespace(
+            status=status, body=b"v=0 answer", headers={
+                "content-type": "application/sdp", "location": "/v1/realtime/calls/rtc_42"})
+        return VoiceSessions(up, agent, live_backend="realtime"), up, agent
+
+    def test_start_realtime_sends_tool_and_attaches_sideband(self):
+        sessions, up, agent = self._sessions()
+        result = sessions.start_realtime("v=0\r\n", voice="nope", history=[{"role": "user", "content": "x"}])
+        body = up.request.call_args.args[2].decode()
+        self.assertIn('"ask_assistant"', body)
+        self.assertIn("multipart/form-data", up.request.call_args.kwargs["content_type"])
+        self.assertEqual((result["session_id"], result["voice"], result["delegation"]),
+                         ("rtc_42", "marin", "server"))
+        agent.attach.assert_called_once_with("rtc_42", [{"role": "user", "content": "x"}], None)
+
+    def test_live_request_is_translated_to_realtime(self):
+        sessions, _, _ = self._sessions()
+        status, data = sessions.live({"session": {"instructions": "hi", "audio": {"output": {"voice": "cedar"}}},
+                                      "transport": {"type": "webrtc", "sdp": "v=0"}})
+        self.assertEqual((status, data["session"]["id"], data["transport"]["sdp"]),
+                         (201, "rtc_42", "v=0 answer"))
+
+    def test_upstream_failure_is_reported(self):
+        sessions, up, _ = self._sessions(status=403)
+        up.request.return_value.headers = {}
+        status, data = sessions.live({"transport": {"sdp": "v=0"}})
+        self.assertEqual(status, 403)
+        self.assertIn("realtime", data["error"]["message"])
+
+    def test_history_items_and_tool_schema(self):
+        items = history_items([{"role": "assistant", "content": [{"type": "output_text", "text": "a"}]},
+                               {"role": "user", "content": "b"}, {"role": "user", "content": " "}])
+        self.assertEqual([i["content"][0]["type"] for i in items], ["output_text", "input_text"])
+        self.assertEqual(ASSISTANT_TOOL["parameters"]["required"], ["request"])
 
 
 class UsageTests(unittest.TestCase):

@@ -13,7 +13,7 @@ from openmcp.auth import TokenSet
 from openmcp.config import DEFAULT_IMAGE_MODEL
 from openmcp.errors import AuthError
 from openmcp.images.service import ImageSpec
-from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, LIVE_VOICES
+from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, REALTIME_VOICES
 from openmcp.web import http_app, routes
 from openmcp.web.http_app import Request, Response
 from openmcp.web.jobs import Busy, JobQueue
@@ -208,24 +208,24 @@ class WebRouteTests(unittest.TestCase):
         self._assert_json(response, 200, {"ok": True, "id": "work"})
         self.c.auth.store.remove.assert_called_once_with("work")
 
-    def test_voice_status_reports_live_protocol(self):
+    def test_voice_status_reports_realtime_protocol(self):
         auth = {"logged_in": True}
         self.c.auth.status.return_value = auth
         self._assert_json(self._dispatch("GET", "/api/status"), 200,
-                          {"ok": True, "auth": auth, "voices": list(LIVE_VOICES),
-                           "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "live",
-                           "handoff": "client"})
+                          {"ok": True, "auth": auth, "voices": list(REALTIME_VOICES),
+                           "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "realtime",
+                           "handoff": "server"})
 
     def test_voice_catalog_lists_voices_and_default(self):
         self._assert_json(self._dispatch("GET", "/api/voices"), 200,
-                          {"voices": list(LIVE_VOICES), "default": DEFAULT_LIVE_VOICE})
+                          {"voices": list(REALTIME_VOICES), "default": DEFAULT_LIVE_VOICE})
 
     def test_voice_session_uses_defaults_for_missing_options(self):
         result = {"session_id": "live_1", "answer": "fake SDP answer"}
-        self.c.voice.start_live.return_value = result
+        self.c.voice.start_realtime.return_value = result
         response = self._dispatch("POST", "/api/session", body={"offer": "fake SDP offer"})
         self._assert_json(response, 200, {"ok": True, **result})
-        self.c.voice.start_live.assert_called_once_with(
+        self.c.voice.start_realtime.assert_called_once_with(
             "fake SDP offer", voice=DEFAULT_LIVE_VOICE, instructions=DEFAULT_INSTRUCTIONS,
             history=None)
 

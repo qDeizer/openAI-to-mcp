@@ -23,6 +23,7 @@ from openmcp.images.gallery import Gallery
 from openmcp.images.service import ImageService
 from openmcp.realtime.live import VoiceSessions
 from openmcp.realtime.relay import RealtimeRelay
+from openmcp.realtime.sideband import SidebandAgent
 from openmcp.realtime.upstream import RealtimeUpstream
 from openmcp.voice.delegation import DelegationRunner
 
@@ -126,7 +127,9 @@ class Container:
     # ------------------------------------------------------------------ sesli oturum
     @cached_property
     def voice(self) -> VoiceSessions:
-        return VoiceSessions(self.realtime)
+        agent = SidebandAgent(self.realtime,
+                              lambda request, session: self.delegation.run(request, session=session))
+        return VoiceSessions(self.realtime, agent)
 
     @cached_property
     def relay(self) -> RealtimeRelay:

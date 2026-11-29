@@ -1,16 +1,20 @@
-"""Sesli oturum araçları (OpenAI GA Live): oturum aç, devredilen işi yap, ses listesi.
+"""Sesli oturum araçları: oturum aç, devredilen işi yap, ses listesi.
 
 Akış (ChatGPT'deki sesli mod gibi): istemci WebRTC offer üretir → `voice_session` answer
-döndürür → ses istemci↔OpenAI arasında akar. Veri kanalında `session.delegation.created`
-gelince istemci `voice_delegate` ile işi LLM'e (web araması açık) yaptırır ve sonucu
-`session.commentary.append` ile ses modeline konuşturur.
+döndürür → ses istemci↔OpenAI arasında akar.
+    mode=realtime (varsayılan)  devretme sunucuda: ses modeli `ask_assistant` aracını çağırır,
+                                sunucu sideband'de LLM'e (web araması açık) yaptırıp konuşturur.
+    mode=live                   GA Live: veri kanalında `session.delegation.created` gelince
+                                istemci `voice_delegate` ile işi yaptırır ve
+                                `session.commentary.append` ile konuşturur.
 """
 from __future__ import annotations
 
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
 from openmcp.mcp.protocol import Tool, schema
-from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_VOICE, LIVE_VOICES
+from openmcp.realtime.live import (DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_VOICE,
+                                   LIVE_VOICES, REALTIME_VOICES)
 
 PROTOCOL = {
     "data_channel": "oai-events",
@@ -23,12 +27,14 @@ PROTOCOL = {
 
 def tools(c: Container) -> list[Tool]:
     def session(args: dict) -> dict:
-        result = c.voice.start_live(str(args.get("offer") or ""),
-                                    voice=args.get("voice") or DEFAULT_LIVE_VOICE,
-                                    instructions=args.get("instructions") or DEFAULT_INSTRUCTIONS,
-                                    model=args.get("model") or DEFAULT_LIVE_MODEL,
-                                    history=args.get("history"), account=args.get("account"))
-        return {"ok": True, **result, "protocol": PROTOCOL}
+        common = {"voice": args.get("voice") or DEFAULT_LIVE_VOICE, "history": args.get("history"),
+                  "instructions": args.get("instructions") or DEFAULT_INSTRUCTIONS,
+                  "account": args.get("account")}
+        if args.get("mode") == "live":
+            result = c.voice.start_live(str(args.get("offer") or ""),
+                                        model=args.get("model") or DEFAULT_LIVE_MODEL, **common)
+            return {"ok": True, **result, "events": PROTOCOL}
+        return {"ok": True, **c.voice.start_realtime(str(args.get("offer") or ""), **common)}
 
     def delegate(args: dict) -> dict:
         request = str(args.get("request") or "").strip()
@@ -39,10 +45,13 @@ def tools(c: Container) -> list[Tool]:
             context=str(args.get("context") or ""), model=args.get("model"))}
 
     return [
-        Tool("voice_session", "Canlı sesli oturum (GA Live) açar: WebRTC SDP offer → answer. "
-             "Devredilen işler istemcide `voice_delegate` ile yapılır.",
+        Tool("voice_session", "Canlı sesli oturum açar: WebRTC SDP offer → answer. Varsayılan "
+             "`realtime` modunda araç işleri sunucuda yapılır; `live` modunda istemci "
+             "`voice_delegate` ile yapar.",
              schema({"offer": {"type": "string", "description": "WebRTC SDP offer"},
-                     "voice": {"type": "string", "enum": list(LIVE_VOICES), "default": DEFAULT_LIVE_VOICE},
+                     "mode": {"type": "string", "enum": ["realtime", "live"], "default": "realtime"},
+                     "voice": {"type": "string", "default": DEFAULT_LIVE_VOICE,
+                               "description": "realtime: " + ", ".join(REALTIME_VOICES)},
                      "model": {"type": "string", "default": DEFAULT_LIVE_MODEL},
                      "instructions": {"type": "string"},
                      "history": {"type": "array", "items": {"type": "object"},
@@ -56,6 +65,6 @@ def tools(c: Container) -> list[Tool]:
                      "session": {"type": "string"}, "model": {"type": "string"}}, ["request"]),
              delegate),
         Tool("voices", "Sesli oturum ve TTS ses listeleri.", schema({}),
-             lambda args: {"live": list(LIVE_VOICES), "live_default": DEFAULT_LIVE_VOICE,
-                           "tts": "speak aracının `voice` listesi"}),
+             lambda args: {"realtime": list(REALTIME_VOICES), "live": list(LIVE_VOICES),
+                           "default": DEFAULT_LIVE_VOICE, "tts": "speak aracının `voice` listesi"}),
     ]

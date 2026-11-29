@@ -11,7 +11,7 @@ from openmcp.auth import parse_auth_json
 from openmcp.config import DEFAULT_IMAGE_MODEL, PACKAGE_DIR
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
-from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, LIVE_VOICES
+from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, REALTIME_VOICES
 from openmcp.web.http_app import Request, Response, Router
 from openmcp.web.jobs import Busy, JobQueue
 
@@ -119,16 +119,16 @@ def register_accounts(c: Container):
 
 def register_voice(c: Container):
     def status(r: Request) -> Response:
-        return Response.json({"ok": True, "auth": c.auth.status(), "voices": list(LIVE_VOICES),
-                              "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "live",
-                              "handoff": "client"})
+        return Response.json({"ok": True, "auth": c.auth.status(), "voices": list(REALTIME_VOICES),
+                              "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "realtime",
+                              "handoff": "server"})
 
     def session(r: Request) -> Response:
         body = r.json()
-        result = c.voice.start_live(str(body.get("offer") or ""),
-                                    voice=str(body.get("voice") or DEFAULT_LIVE_VOICE),
-                                    instructions=str(body.get("instructions") or DEFAULT_INSTRUCTIONS),
-                                    history=body.get("history"))
+        result = c.voice.start_realtime(str(body.get("offer") or ""),
+                                        voice=str(body.get("voice") or DEFAULT_LIVE_VOICE),
+                                        instructions=str(body.get("instructions") or DEFAULT_INSTRUCTIONS),
+                                        history=body.get("history"))
         return Response.json({"ok": True, **result})
 
     def delegate(r: Request) -> Response:
@@ -142,7 +142,7 @@ def register_voice(c: Container):
 
     def register(router: Router) -> None:
         router.add("GET", "/api/status", status)
-        router.add("GET", "/api/voices", lambda r: Response.json({"voices": list(LIVE_VOICES),
+        router.add("GET", "/api/voices", lambda r: Response.json({"voices": list(REALTIME_VOICES),
                                                                   "default": DEFAULT_LIVE_VOICE}))
         router.add("POST", "/api/session", session)
         router.add("POST", "/api/stop", lambda r: Response.json({"ok": True}))

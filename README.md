@@ -25,7 +25,7 @@ claude mcp add openmcp -- python -m openmcp mcp
 ```
 
 Ortam değişkenleri: `OPENMCP_HOME` (veri klasörü), `CODEX_HOME` (varsayılan `~/.codex`),
-`CODEX_BIN`, `OPENMCP_FFMPEG`, `OPENMCP_API_KEY` (virgülle birden çok; tanımlıysa `/v1` ve
+`CODEX_BIN`, `OPENMCP_FFMPEG`, `OPENMCP_LIVE_BACKEND` (realtime | live), `OPENMCP_API_KEY` (virgülle birden çok; tanımlıysa `/v1` ve
 `/mcp` isteklerinde `Authorization: Bearer`, `x-api-key` ya da tarayıcı realtime alt
 protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 
@@ -43,34 +43,41 @@ protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 | STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` |
 | Realtime (GA, araç çağrısı, VAD) | `WS /v1/realtime?model=gpt-realtime` | — (kalıcı soket MCP'ye uymaz) |
 | Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
-| Canlı sesli oturum (GA Live, devretmeli) | `POST /v1/live/sessions` | `voice_session`, `voice_delegate`, `voices` |
+| Canlı sesli oturum (ses + LLM + araçlar) | `POST /v1/live/sessions`, web `/voice` | `voice_session` (realtime \| live), `voice_delegate`, `voices` |
 | Kalan kullanım | `GET /v1/usage`, `GET /v1/key/status` (9router) | `usage` |
 | Codex ajanı | `POST /v1/agent` | `agent` |
 | Hesaplar | `GET /v1/accounts`, `POST /v1/accounts/{id}/activate\|refresh` | `account_status`, `use_account`, `refresh_account`, `login`, `login_status`, `import_account`, `remove_account` |
 
 ## Canlı ses + LLM aynı sohbette (ChatGPT sesli modu gibi)
 
-OpenAI'nin GA Live sözleşmesi kullanılır: ses modeli (gpt-live) konuşmayı yürütür, iş
-gerektiren her isteği **istemciye devreder**; istemci işi LLM'e (araçlar, web araması)
-yaptırır ve sonucu ses modeline konuşturur.
+Varsayılan yol OpenAI'nin ses ajanı kalıbıdır: **GA Realtime WebRTC + function tool +
+sideband**. İstemci yalnızca sesi taşır; ses modeli iş gerektiren istekte `ask_assistant`
+aracını çağırır, sunucu bunu `wss://…/v1/realtime?call_id=` kanalında yakalar, LLM'e (web
+araması açık, oturum geçmişiyle) yaptırır ve `function_call_output` + `response.create` ile
+sonucu konuşturur. İstemcide devretme mantığı gerekmez.
 
 ```
-istemci ──SDP offer──▶ POST /v1/live/sessions ──▶ OpenAI  (ses doğrudan WebRTC)
-veri kanalı "oai-events":
-  ◀ session.input_transcript.delta / session.output_transcript.delta
-  ◀ session.delegation.created {delegation:{id}}
-  ▶ (LLM işi yapar: /v1/chat/completions ya da voice_delegate)
-  ▶ session.commentary.append {delegation_id, content}
+istemci ──SDP offer──▶ /api/session · voice_session · /v1/live/sessions
+            ◀──answer── (GA Realtime çağrısı, ses doğrudan OpenAI'ye)
+sunucu  ══sideband WS (call_id)══▶ OpenAI
+  ◀ response.function_call_arguments.done  name=ask_assistant {request}
+  ▶ (DelegationRunner: LLM + web_search)
+  ▶ conversation.item.create function_call_output · response.create  → model sonucu söyler
 ```
 
-Hermes'in `voice.voice_chat_mode: gpt-live` modu bu sözleşmeyi birebir kullanır:
-`voice.gpt_live.base_url: http://127.0.0.1:8788/v1`. Dahili `/voice` sayfası da aynı akışı
-kullanır (devirler web araması açık `DelegationRunner`'a gider; `?say=metin` mikrofonu
-TTS ile değiştirir, test/demo için).
+`POST /v1/live/sessions` (GA Live sözleşmesi, ör. Hermes `voice_chat_mode: gpt-live`) aynı
+yola çevrilir (`OPENMCP_LIVE_BACKEND=realtime`, varsayılan). `OPENMCP_LIVE_BACKEND=live`
+isteği `codex/live/sessions`'a olduğu gibi iletir; devretme o zaman istemcide
+(`session.delegation.created` → `session.commentary.append`, MCP: `voice_session mode=live`
++ `voice_delegate`). Ölçüm: ChatGPT kimliğiyle GA Live oturumu açılıyor (201) ama medya
+kanalında ICE kurulmuyor; GA Realtime çağrısı aynı ağda ~3 sn'de bağlanıyor.
 
-Realtime araç çağrısı (OpenAI Realtime GA): `session.update` içinde `tools` →
-`response.function_call_arguments.done` → istemci `conversation.item.create`
-(`function_call_output`) + `response.create`. WS relay olayları değiştirmez.
+Dahili `/voice` sayfası bu akışı kullanır (`?say=metin` mikrofonu TTS ile değiştirir,
+test/demo için; ses oturum hazır olunca çalar).
+
+Realtime araç çağrısı (OpenAI Realtime GA, kendi araçlarınızla): `WS /v1/realtime` içinde
+`session.update` `tools` → `response.function_call_arguments.done` → istemci
+`conversation.item.create` (`function_call_output`) + `response.create`. Relay olayları değiştirmez.
 
 ## Hermes bağlantısı (örnek `config.yaml`)
 
@@ -90,8 +97,8 @@ tts:
   provider: openai
   openai: {base_url: http://127.0.0.1:8788/v1, model: gpt-4o-mini-tts, voice: marin}
 voice:
-  voice_chat_mode: gpt-live
-  gpt_live: {base_url: http://127.0.0.1:8788/v1, voice: marin}
+  voice_chat_mode: gpt-live          # /v1/live/sessions → realtime + sunucu devretmesi
+  gpt_live: {base_url: http://127.0.0.1:8788/v1, api_key: local, voice: marin}
 ```
 
 ## İstemci paritesi: kimlik ve telemetri
@@ -141,7 +148,7 @@ openmcp/
                ChatService (sohbet, web araması, araştırma), ModelCatalog, UsageService, CodexAgent
   images/      raster (PNG/palet), gif (sprite sheet→GIF), client (uç zarfı), gallery, service
   audio/       realtime (TTS/STT), codec (her biçim ↔ PCM16, ffmpeg)
-  realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (GA Live + WebRTC calls), relay (WS)
+  realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (oturumlar), sideband (sunucu devretmesi), relay (WS)
   voice/       DelegationRunner (sesli devirleri LLM'e yaptırır, web araması açık)
   mcp/         protocol (araçtan bağımsız JSON-RPC), http (Streamable HTTP), tools/<grup>.py, server
   web/         http_app (yönlendirici, akış, WebSocket, multipart), websocket, routes, static/
@@ -161,7 +168,7 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-267 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+271 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
 OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
 çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 

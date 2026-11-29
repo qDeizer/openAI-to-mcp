@@ -226,8 +226,54 @@ function runDelegation(id, request) {
   });
 }
 
+let pendingTool = null;     // sunucu tarafı devretme (realtime + ask_assistant)
+
 function handleEvent(msg) {
   switch (msg.type) {
+    // --- GA Realtime (varsayılan): devretme sunucuda
+    case 'session.created':
+      push('sys', 'canlı oturum hazır');
+      if (window.__startSay) window.__startSay();   // ?say= / ?wav= sesi oturum hazır olunca çalar
+      return;
+    case 'conversation.item.input_audio_transcription.completed':
+      liveTurn = null;
+      bubble('user', msg.transcript || '');
+      turns.push({ role: 'user', text: msg.transcript || '' });
+      return;
+    case 'response.output_audio_transcript.delta':
+    case 'response.output_text.delta':
+      return transcript('assistant', msg.delta || '');
+    case 'response.output_audio_transcript.done':
+      if (pendingTool !== null && liveTurn) {         // araç sonrası ilk sesli yanıt = sonuç
+        taskCard(pendingTool, liveTurn.text.slice(0, 400));
+        pendingTool = null;
+        setPill('#p-del', 'araç hazır');
+      }
+      liveTurn = null;
+      return;
+    case 'response.done':
+      liveTurn = null;
+      return;
+    case 'response.function_call_arguments.done': {
+      let req = '';
+      try { req = JSON.parse(msg.arguments || '{}').request || ''; } catch {}
+      pendingTool = req;
+      push('tool', 'araç: ' + (req || msg.name).slice(0, 160));
+      setPill('#p-del', 'araç çalışıyor', 'on');
+      return;
+    }
+    case 'conversation.item.added':
+    case 'conversation.item.created':
+    case 'conversation.item.done': {
+      const item = msg.item || {};
+      if (item.type === 'function_call_output' && pendingTool !== null) {
+        taskCard(pendingTool, plain(item.output || '').slice(0, 400));
+        pendingTool = null;
+        setPill('#p-del', 'araç hazır');
+      }
+      return;
+    }
+    // --- GA Live (mode=live): devretme istemcide
     case 'session.started':
       push('sys', 'canlı oturum hazır');
       return;
@@ -244,8 +290,6 @@ function handleEvent(msg) {
     case 'error':
       push('sys', 'hata: ' + JSON.stringify(msg.error || msg).slice(0, 200));
       return;
-    default:
-      if (/turn\.(done|completed)$|transcript\.done$/.test(msg.type)) liveTurn = null;
   }
 }
 
@@ -267,7 +311,7 @@ async function microphone() {
   const src = audioCtx.createBufferSource();
   src.buffer = buf;
   src.connect(dest);
-  setTimeout(() => src.start(), 1500);
+  window.__startSay = () => { window.__startSay = null; setTimeout(() => src.start(), 800); };
   push('sys', 'mikrofon yerine: ' + (say || wav));
   return dest.stream;
 }
