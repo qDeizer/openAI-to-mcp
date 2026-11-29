@@ -73,7 +73,7 @@ class OpenAIChatTests(unittest.TestCase):
         self.assertEqual(req["tools"], [{"type": "function", "name": "ara", "description": "d",
                                          "parameters": {"type": "object"}}])
         self.assertEqual(req["tool_choice"], {"type": "function", "name": "ara"})
-        self.assertEqual(req["reasoning"], {"effort": "high"})
+        self.assertEqual(req["reasoning"], {"effort": "high", "summary": "auto"})
 
     def test_completion_and_stream_with_tools(self):
         events = [TextDelta("bakıyorum"), ToolCallReady(ToolCall("c9", "ara", '{"q":2}')),

@@ -13,7 +13,7 @@ from openmcp.auth import TokenSet
 from openmcp.config import DEFAULT_IMAGE_MODEL
 from openmcp.errors import AuthError
 from openmcp.images.service import ImageSpec
-from openmcp.voice.broker import DEFAULT_INSTRUCTIONS, DEFAULT_VOICE, VOICES
+from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, LIVE_VOICES
 from openmcp.web import http_app, routes
 from openmcp.web.http_app import Request, Response
 from openmcp.web.jobs import Busy, JobQueue
@@ -208,38 +208,37 @@ class WebRouteTests(unittest.TestCase):
         self._assert_json(response, 200, {"ok": True, "id": "work"})
         self.c.auth.store.remove.assert_called_once_with("work")
 
-    def test_voice_status_reports_available_voices_and_handoff(self):
+    def test_voice_status_reports_live_protocol(self):
         auth = {"logged_in": True}
         self.c.auth.status.return_value = auth
-        for client_handoff, handoff in ((True, "client"), (False, "server")):
-            with self.subTest(handoff=handoff):
-                self.c.voice.client_handoff = client_handoff
-                response = self._dispatch("GET", "/api/status")
-                self._assert_json(response, 200, {"ok": True, "auth": auth, "voices": list(VOICES),
-                                                 "defaultVoice": DEFAULT_VOICE, "handoff": handoff})
+        self._assert_json(self._dispatch("GET", "/api/status"), 200,
+                          {"ok": True, "auth": auth, "voices": list(LIVE_VOICES),
+                           "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "live",
+                           "handoff": "client"})
 
     def test_voice_catalog_lists_voices_and_default(self):
         self._assert_json(self._dispatch("GET", "/api/voices"), 200,
-                          {"voices": list(VOICES), "default": DEFAULT_VOICE})
+                          {"voices": list(LIVE_VOICES), "default": DEFAULT_LIVE_VOICE})
 
     def test_voice_session_uses_defaults_for_missing_options(self):
-        result = {"threadId": "voice-1", "answer": "fake SDP answer"}
-        self.c.voice.start.return_value = result
+        result = {"session_id": "live_1", "answer": "fake SDP answer"}
+        self.c.voice.start_live.return_value = result
         response = self._dispatch("POST", "/api/session", body={"offer": "fake SDP offer"})
         self._assert_json(response, 200, {"ok": True, **result})
-        self.c.voice.start.assert_called_once_with("fake SDP offer", voice=DEFAULT_VOICE,
-                                                   instructions=DEFAULT_INSTRUCTIONS)
+        self.c.voice.start_live.assert_called_once_with(
+            "fake SDP offer", voice=DEFAULT_LIVE_VOICE, instructions=DEFAULT_INSTRUCTIONS,
+            history=None)
 
-    def test_stop_trims_thread_id(self):
-        response = self._dispatch("POST", "/api/stop", body={"threadId": " voice-1 "})
-        self._assert_json(response, 200, {"ok": True})
-        self.c.voice.stop.assert_called_once_with("voice-1")
+    def test_stop_is_acknowledged(self):
+        self._assert_json(self._dispatch("POST", "/api/stop", body={}), 200, {"ok": True})
 
-    def test_delegate_passes_trimmed_request(self):
+    def test_delegate_passes_trimmed_request_with_context(self):
         self.c.delegation.run.return_value = "done"
-        response = self._dispatch("POST", "/api/delegate", body={"request": " do this "})
+        response = self._dispatch("POST", "/api/delegate",
+                                  body={"request": " do this ", "context": "ctx"})
         self._assert_json(response, 200, {"ok": True, "text": "done"})
-        self.c.delegation.run.assert_called_once_with("do this")
+        self.c.delegation.run.assert_called_once_with("do this", session="web", context="ctx",
+                                                      model=None)
 
     def test_delegate_rejects_blank_request(self):
         response = self._dispatch("POST", "/api/delegate", body={"request": " "})

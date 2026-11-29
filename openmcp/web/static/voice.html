@@ -59,7 +59,7 @@
 <body>
 <div id="left">
   <header>
-    <h1>Codex Live Voice</h1>
+    <h1>openMCP Live Voice</h1>
     <span class="pill" id="p-conn">bağlı değil</span>
     <span class="pill" id="p-mic">mikrofon kapalı</span>
     <span class="pill" id="p-del">araç hazır</span>
@@ -132,7 +132,7 @@ async function api(path, body) {
     body: JSON.stringify(body || {}),
   });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  if (!r.ok) throw new Error((data.error && (data.error.message || data.error)) || ('HTTP ' + r.status));
   return data;
 }
 
@@ -153,77 +153,25 @@ async function loadMeta() {
   }
 }
 
-// ---- delegasyon
-function isJunk(t) {
-  const s = String(t || '').trim();
-  if (!s) return true;
-  if (s.length > 90) return false;
-  const toks = s.toLowerCase().replace(/[¿?¡!.,;:…()"'«»]/g, ' ').split(/\s+/).filter(Boolean);
-  if (!toks.length) return true;
-  const fill = new Set(['merhaba','selam','hey','tamam','ok','okay','evet','hayır','peki',
-    'teşekkürler','sağol','nasılsın','iyi','güzel','anladım','hı','hmm','eee','şey']);
-  return toks.filter(w => fill.has(w)).length / toks.length >= 0.8;
-}
+// ---- konuşma kaydı (devretme bağlamı için)
+const turns = [];           // {role: 'user'|'assistant', text}
+let liveTurn = null;        // akan transkript: {role, el, text}
 
-function respond(dc, itemId, text) {
-  try {
-    dc.send(JSON.stringify({ type: 'delegation.context.append',
-      delegation_item_id: itemId,
-      content: [{ type: 'input_text', text: String(text).slice(0, 3500) }] }));
-  } catch {}
-}
-
-function handleDelegation(msg) {
-  const item = (msg && msg.item) || {};
-  const itemId = String(item.id || '');
-  let req = '';
-  try {
-    if (Array.isArray(item.content)) req = item.content.map(c => (c && c.text) || '').join('');
-  } catch {}
-  req = String(req || '').trim();
-  push('tool', 'devir: ' + (req || '…').slice(0, 160));
-  if (isJunk(req)) {
-    respond(dc, itemId, 'Kullanıcı sadece sohbet ediyordu, iş istemedi. Kısa ve doğal yanıt ver.');
-    return;
+function transcript(role, delta) {
+  if (!liveTurn || liveTurn.role !== role) {
+    liveTurn = { role, text: '', el: bubble(role, '') };
+    turns.push({ role, text: '' });
   }
-  if (delegBusy) {
-    delegQueue = { req, itemId, at: Date.now() };
-    respond(dc, itemId, 'Zaten bir görev çalışıyor; hâlâ üzerinde olduğunu söyle.');
-    return;
-  }
-  runDelegation(itemId, req);
+  liveTurn.text += delta;
+  liveTurn.el.textContent = liveTurn.text;
+  turns[turns.length - 1].text = liveTurn.text;
+  logEl.scrollTop = logEl.scrollHeight;
 }
 
-function runDelegation(itemId, req) {
-  delegBusy = true;
-  setPill('#p-del', 'araç çalışıyor', 'on');
-  (async () => {
-    let out = '';
-    try {
-      const r = await api('/api/delegate', { request: req });
-      out = r.text || '';
-    } catch (e) {
-      out = 'Görev başarısız: ' + e.message;
-    }
-    const v = plain(out) || 'Görev tamamlanamadı.';
-    taskCard(req, v.slice(0, 400));
-    respond(dc, itemId, 'Görev sonucu (bunu kısaca ve doğal biçimde kullanıcıya aktar): ' + v);
-  })().finally(() => {
-    delegBusy = false;
-    setPill('#p-del', 'araç hazır');
-    const q = delegQueue; delegQueue = null;
-    if (q && Date.now() - q.at < 600000) runDelegation(q.itemId, q.req);
-  });
+function recentContext(n = 8) {
+  return turns.slice(-n).map(t => (t.role === 'user' ? 'Kullanıcı: ' : 'Asistan: ') + t.text.trim())
+    .filter(Boolean).join('\n');
 }
-
-// ---- realtime olayları (v3)
-//
-// Transkript kuralı (ölçüldü): aynı metin hem `*_transcript.added` hem `turn.*`
-// akışında geliyor. İkisini birden toplamak metni iki kez yazar. Tek kaynak:
-//   user  → turn.created (başlangıç) + turn.delta (parça) + turn.done (tam)
-//   bot   → turn.created + turn.delta + turn.done
-// `*.added` olayları yalnızca tur henüz açılmamışsa yedek olarak kullanılır.
-let curTurn = null;   // { id, role, el }
 
 function bubble(role, text) {
   const d = document.createElement('div');
@@ -234,67 +182,94 @@ function bubble(role, text) {
   return d;
 }
 
+// ---- devretme (GA Live: session.delegation.created → session.commentary.append)
+function reply(delegationId, text) {
+  try {
+    dc.send(JSON.stringify({ type: 'session.commentary.append', delegation_id: delegationId,
+                             content: String(text).slice(0, 3500) }));
+  } catch {}
+}
+
+function handleDelegation(event) {
+  const id = (event.delegation && event.delegation.id) || null;
+  const lastUser = [...turns].reverse().find(t => t.role === 'user');
+  const request = (lastUser && lastUser.text.trim()) || '';
+  push('tool', 'devir: ' + (request || '…').slice(0, 160));
+  if (delegBusy) {
+    delegQueue = { id, request, at: Date.now() };
+    reply(id, 'Önceki görev hâlâ çalışıyor; bitince sonucu söyleyeceğim.');
+    return;
+  }
+  runDelegation(id, request);
+}
+
+function runDelegation(id, request) {
+  delegBusy = true;
+  setPill('#p-del', 'araç çalışıyor', 'on');
+  (async () => {
+    let out = '';
+    try {
+      const r = await api('/api/delegate', { request: request || recentContext(2),
+                                             context: recentContext(), session: 'web' });
+      out = r.text || '';
+    } catch (e) {
+      out = 'Görev başarısız: ' + e.message;
+    }
+    const v = plain(out) || 'Görev tamamlanamadı.';
+    taskCard(request, v.slice(0, 400));
+    reply(id, v);
+  })().finally(() => {
+    delegBusy = false;
+    setPill('#p-del', 'araç hazır');
+    const q = delegQueue; delegQueue = null;
+    if (q && Date.now() - q.at < 600000) runDelegation(q.id, q.request);
+  });
+}
+
 function handleEvent(msg) {
-  const t = msg.type;
-  if (t === 'delegation.created') return handleDelegation(msg);
+  switch (msg.type) {
+    case 'session.started':
+      push('sys', 'canlı oturum hazır');
+      return;
+    case 'session.input_transcript.delta':
+      return transcript('user', msg.delta || '');
+    case 'session.output_transcript.delta':
+      return transcript('assistant', msg.delta || '');
+    case 'session.delegation.created':
+      liveTurn = null;
+      return handleDelegation(msg);
+    case 'session.closed':
+      push('sys', 'oturum kapandı');
+      return stop();
+    case 'error':
+      push('sys', 'hata: ' + JSON.stringify(msg.error || msg).slice(0, 200));
+      return;
+    default:
+      if (/turn\.(done|completed)$|transcript\.done$/.test(msg.type)) liveTurn = null;
+  }
+}
 
-  // --- tur yaşam döngüsü: tek kaynak
-  if (t === 'turn.created') {
-    const turn = msg.turn || {};
-    curTurn = { id: turn.id, role: turn.role, el: null };
-    if (turn.transcript) {
-      curTurn.el = bubble(turn.role, turn.transcript);
-    }
-    return;
+// ---- mikrofon: gerçek mikrofon ya da ?wav=<url> ile ses dosyası (demo/test)
+async function microphone() {
+  const params = new URLSearchParams(location.search);
+  const wav = params.get('wav'), say = params.get('say');
+  if (!wav && !say) {
+    return navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   }
-  if (t === 'turn.delta') {
-    const txt = msg.delta || '';
-    if (!txt) return;
-    if (!curTurn || (msg.turn_id && curTurn.id && msg.turn_id !== curTurn.id)) {
-      curTurn = { id: msg.turn_id || null, role: 'bot', el: null };
-    }
-    if (!curTurn.el) curTurn.el = bubble(curTurn.role || 'bot', '');
-    curTurn.el.textContent += txt;
-    logEl.scrollTop = logEl.scrollHeight;
-    return;
-  }
-  if (t === 'turn.done') {
-    const turn = msg.turn || {};
-    const full = String(turn.transcript || '').trim();
-    if (curTurn && curTurn.el) {
-      if (full) curTurn.el.textContent = full;       // tam metin varsa onu kullan
-    } else if (full) {
-      bubble(turn.role || 'bot', full);
-    }
-    curTurn = null;
-    return;
-  }
-
-  // --- yedek: tur açılmamışsa `*.added` olaylarını kullan
-  if (t === 'input_transcript.added' || t === 'output_transcript.added') {
-    if (curTurn) return;                              // tur akışı zaten yazıyor
-    const txt = (msg.item && msg.item.text) || '';
-    const role = t.startsWith('input') ? 'user' : 'bot';
-    if (!txt) return;
-    const last = logEl.lastElementChild;
-    if (last && last.classList.contains(role === 'user' ? 'user' : 'bot')
-        && last.dataset.live === '1') {
-      last.textContent += txt;
-    } else {
-      const el = bubble(role, txt);
-      el.dataset.live = '1';
-    }
-    return;
-  }
-
-  if (t === 'session.usage.updated') {
-    const u = msg.usage || {};
-    if (u.audio_duration_ms) push('sys', 'ses süresi: ' + (u.audio_duration_ms / 1000).toFixed(1) + ' sn');
-    return;
-  }
-  if (t === 'error') {
-    push('sys', 'hata: ' + JSON.stringify(msg.error || msg).slice(0, 200));
-  }
+  audioCtx = audioCtx || new AudioContext();
+  const source = say
+    ? await fetch('/v1/audio/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: say, voice: 'alloy', response_format: 'wav' }) })
+    : await fetch(wav);
+  const buf = await audioCtx.decodeAudioData(await source.arrayBuffer());
+  const dest = audioCtx.createMediaStreamDestination();
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(dest);
+  setTimeout(() => src.start(), 1500);
+  push('sys', 'mikrofon yerine: ' + (say || wav));
+  return dest.stream;
 }
 
 // ---- oturum
@@ -302,14 +277,14 @@ async function start() {
   $('#btn-start').disabled = true;
   try {
     setPill('#p-conn', 'mikrofon isteniyor');
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    stream = await microphone();
     setPill('#p-mic', 'mikrofon açık', 'on');
     pc = new RTCPeerConnection();
     stream.getTracks().forEach(t => pc.addTrack(t, stream));
     dc = pc.createDataChannel('oai-events');
     dc.onmessage = (ev) => {
       let m; try { m = JSON.parse(ev.data); } catch { return; }
+      window.__events = (window.__events || []).concat([m.type]);
       try { handleEvent(m); } catch (e) { push('sys', 'olay hatası: ' + e.message); }
     };
     pc.ontrack = (ev) => {
@@ -319,22 +294,24 @@ async function start() {
       audioEl.play().catch(() => push('sys', 'sesi duymak için sayfaya tıkla'));
     };
     pc.onconnectionstatechange = () => {
-      const s = pc.connectionState;
+      const s = pc && pc.connectionState;
       setPill('#p-conn', s, s === 'connected' ? 'on' : (s === 'failed' ? 'err' : ''));
       if (s === 'failed') push('sys', 'bağlantı koptu');
     };
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     setPill('#p-conn', 'SDP takası');
+    const lang = $('#lang').value === 'tr' ? 'Türkçe konuş.' : 'Speak English.';
     const s = await api('/api/session', {
       offer: offer.sdp,
       voice: $('#voice').value,
-      language: $('#lang').value,
+      instructions: lang + ' Kısa ve doğal konuş. Bilgi, araştırma ya da işlem gerektiren her '
+        + 'isteği backend\'e devret; sonucu beklerken kısaca kontrol ettiğini söyle.',
     });
     await pc.setRemoteDescription({ type: 'answer', sdp: s.answer });
     running = true;
     $('#btn-stop').disabled = false;
-    push('sys', 'oturum açıldı · ses ' + s.voice + ' · thread ' + s.threadId.slice(0, 8));
+    push('sys', 'oturum açıldı · ses ' + s.voice + ' · ' + (s.session_id || '').slice(0, 18));
     meter();
   } catch (e) {
     push('sys', 'başlatılamadı: ' + e.message);
@@ -365,7 +342,7 @@ function meter() {
 
 async function stop() {
   running = false;
-  curTurn = null;
+  liveTurn = null;
   cancelAnimationFrame(rafId);
   if (pc) { try { pc.close(); } catch {} pc = null; }
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }

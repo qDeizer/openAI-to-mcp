@@ -47,13 +47,32 @@ class ToolCallReady:
 
 
 @dataclass(frozen=True)
+class ReasoningDelta:
+    """Akıl yürütme özeti parçası (`reasoning.summary` istenince gelir)."""
+    text: str
+
+
+@dataclass(frozen=True)
+class Citation:
+    """Web aramasının metne bağladığı kaynak (`url_citation`)."""
+    url: str
+    title: str = ""
+    start: int | None = None
+    end: int | None = None
+
+    def to_dict(self) -> dict:
+        return {"url": self.url, "title": self.title, "start_index": self.start,
+                "end_index": self.end}
+
+
+@dataclass(frozen=True)
 class Completed:
     response_id: str | None
     usage: dict
     incomplete_reason: str | None = None   # ör. "max_output_tokens"
 
 
-StreamEvent = TextDelta | ToolCallReady | Completed
+StreamEvent = TextDelta | ReasoningDelta | Citation | ToolCallReady | Completed
 
 
 @dataclass
@@ -73,6 +92,15 @@ class EventParser:
         if kind == "response.output_text.delta":
             delta = event.get("delta") or ""
             return [TextDelta(delta)] if delta else []
+        if kind == "response.reasoning_summary_text.delta":
+            delta = event.get("delta") or ""
+            return [ReasoningDelta(delta)] if delta else []
+        if kind == "response.output_text.annotation.added":
+            note = event.get("annotation") or {}
+            if note.get("type") == "url_citation" and note.get("url"):
+                return [Citation(note["url"], note.get("title") or "", note.get("start_index"),
+                                 note.get("end_index"))]
+            return []
         if kind in ("response.output_item.added", "response.output_item.done"):
             return self._on_item(event.get("item") or {}, done=kind.endswith("done"))
         if kind in _TOOL_DELTAS:

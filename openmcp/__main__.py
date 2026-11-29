@@ -1,7 +1,7 @@
 """Tek giriş noktası: `python -m openmcp <komut>`.
 
-Sunucular:   mcp · web · proxy
-Araçlar:     image · chat · research · speak · listen · agent · usage · models · accounts
+Sunucular:   serve (API + MCP/HTTP + web, tek port) · mcp (stdio)
+Araçlar:     image · chat · search · research · speak · listen · agent · usage · models · accounts
 """
 from __future__ import annotations
 
@@ -32,13 +32,8 @@ def cmd_mcp(args) -> None:
     main()
 
 
-def cmd_web(args) -> None:
-    from openmcp.web.routes import main
-    main(args.host, args.port)
-
-
-def cmd_proxy(args) -> None:
-    from openmcp.proxy.server import main
+def cmd_serve(args) -> None:
+    from openmcp.server import main
     main(args.host, args.port)
 
 
@@ -97,21 +92,34 @@ def cmd_research(args) -> None:
                                         on_delta=None if args.json else
                                         (lambda t: print(t, end="", flush=True)))
     if args.json:
-        _print_json({k: result[k] for k in ("text", "sources", "source_count", "usage")})
+        _print_json({k: result.get(k) for k in ("text", "results", "sources", "source_count", "usage")})
     else:
         print(f"\n\n--- {result['source_count']} kaynak ---")
 
 
+def cmd_search(args) -> None:
+    result = _container().chat.search(args.query, max_results=args.max_results)
+    if args.json:
+        return _print_json(result)
+    print(result["answer"] or "")
+    for item in result["results"]:
+        print(f"[{item['position']}] {item['title']} — {item['url']}")
+
+
 def cmd_speak(args) -> None:
-    from openmcp.audio.realtime import save_wav
+    from openmcp.audio import codec
+    out = Path(args.out)
     result = _container().audio.speak(args.text, voice=args.voice)
-    path = save_wav(result.pop("wav"), Path(args.out))
-    print(f"{path} · {result['seconds']} sn\n{result['transcript']}")
+    audio, _ = codec.encode(result["pcm"], out.suffix.lstrip(".") or "wav")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(audio)
+    print(f"{out} · {result['seconds']} sn\n{result['transcript']}")
 
 
 def cmd_listen(args) -> None:
-    from openmcp.audio.realtime import wav_to_pcm
-    pcm, rate = wav_to_pcm(Path(args.audio).read_bytes())
+    from openmcp.audio import codec
+    path = Path(args.audio)
+    pcm, rate = codec.to_pcm(path.read_bytes(), path.name)
     print(_container().audio.listen(pcm, rate=rate, language=args.language)["text"])
 
 
@@ -175,8 +183,9 @@ def build_parser() -> argparse.ArgumentParser:
         s.set_defaults(fn=fn)
 
     sub.add_parser("mcp", help="MCP sunucusu (stdio)").set_defaults(fn=cmd_mcp)
-    server("web", "galeri + sesli oturum arayüzü", 8770, cmd_web)
-    server("proxy", "OpenAI/Anthropic uyumlu proxy", 8788, cmd_proxy)
+    server("serve", "birleşik sunucu: API + MCP (HTTP) + web arayüzü", 8788, cmd_serve)
+    server("proxy", "eski ad: serve", 8788, cmd_serve)
+    server("web", "eski ad: serve", 8788, cmd_serve)
 
     s = sub.add_parser("image", help="görsel / GIF üret")
     s.add_argument("prompt", nargs="?")
@@ -221,14 +230,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true")
     s.set_defaults(fn=cmd_research)
 
+    s = sub.add_parser("search", help="hızlı web araması (kaynak listesi)")
+    s.add_argument("query")
+    s.add_argument("-n", "--max-results", type=int, default=5)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_search)
+
     from openmcp.audio.realtime import DEFAULT_VOICE, VOICES
-    s = sub.add_parser("speak", help="metni sese çevir")
+    s = sub.add_parser("speak", help="metni sese çevir (uzantı biçimi seçer: wav/mp3/opus…)")
     s.add_argument("text")
     s.add_argument("-o", "--out", required=True)
     s.add_argument("-v", "--voice", default=DEFAULT_VOICE, choices=VOICES)
     s.set_defaults(fn=cmd_speak)
 
-    s = sub.add_parser("listen", help="WAV sesi yazıya çevir")
+    s = sub.add_parser("listen", help="ses dosyasını yazıya çevir")
     s.add_argument("audio")
     s.add_argument("--language")
     s.set_defaults(fn=cmd_listen)

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openmcp"
-version = "2.0.0"
-description = "ChatGPT/Codex yetenekleri: MCP sunucusu, web arayüzü, OpenAI/Anthropic uyumlu proxy ve CLI"
+version = "2.1.0"
+description = "ChatGPT/Codex yetenekleri tek serviste: OpenAI uyumlu API + MCP (HTTP/stdio) + web arayüzü + CLI"
 requires-python = ">=3.11"
 dependencies = ["websockets>=15"]
 

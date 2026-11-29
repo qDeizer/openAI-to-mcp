@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from openmcp.audio.realtime import RealtimeAudio
 from openmcp.auth import AccountStore, AuthService, DeviceStore, LoginManager
 from openmcp.codex.chat import ChatService
-from openmcp.codex.cli import AppServer, CodexAgent
+from openmcp.codex.cli import CodexAgent
 from openmcp.codex.environment import CodexEnvironment, SessionIds
 from openmcp.codex.models import ModelCatalog
 from openmcp.codex.responses import ResponsesClient
@@ -21,7 +21,9 @@ from openmcp.config import Settings
 from openmcp.images.client import ImageClient
 from openmcp.images.gallery import Gallery
 from openmcp.images.service import ImageService
-from openmcp.voice.broker import VoiceBroker
+from openmcp.realtime.live import VoiceSessions
+from openmcp.realtime.relay import RealtimeRelay
+from openmcp.realtime.upstream import RealtimeUpstream
 from openmcp.voice.delegation import DelegationRunner
 
 if TYPE_CHECKING:
@@ -114,18 +116,25 @@ class Container:
                             allow_paths=self._allow_local_paths)
 
     @cached_property
+    def realtime(self) -> RealtimeUpstream:
+        return RealtimeUpstream(self.auth, self.environment.app_session_id())
+
+    @cached_property
     def audio(self) -> RealtimeAudio:
-        return RealtimeAudio(self.auth, self.environment.app_session_id())
+        return RealtimeAudio(self.realtime)
 
     # ------------------------------------------------------------------ sesli oturum
     @cached_property
-    def voice(self) -> VoiceBroker:
-        return VoiceBroker(AppServer(self.settings))
+    def voice(self) -> VoiceSessions:
+        return VoiceSessions(self.realtime)
+
+    @cached_property
+    def relay(self) -> RealtimeRelay:
+        return RealtimeRelay(self.realtime)
 
     @cached_property
     def delegation(self) -> DelegationRunner:
         return DelegationRunner(self.chat)
 
     def close(self) -> None:
-        if "voice" in self.__dict__:
-            self.voice.close()
+        """Kapanışta bırakılacak kaynak yok; arayüzler için ortak kanca."""

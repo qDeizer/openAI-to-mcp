@@ -1,9 +1,12 @@
 """`http.server` üzerinde küçük bir yönlendirici: rotalar işlevlere, işlevler yanıtlara.
 
-Web arayüzü ve proxy aynı çatıyı kullanır. Akış (SSE) yanıtları `Stream` ile döner.
+Web arayüzü, API ve MCP aynı çatıyı kullanır. Akış (SSE) yanıtları `Stream` ile,
+WebSocket rotaları `Router.ws` ile kaydedilir. `Router.guard` erişim denetimidir.
 """
 from __future__ import annotations
 
+import email.parser
+import email.policy
 import json
 import logging
 import mimetypes
@@ -17,8 +20,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from openmcp.errors import AuthError, InvalidInput, OpenMCPError, UpstreamError
+from openmcp.web.websocket import WebSocket, accept_key
 
 log = logging.getLogger("openmcp.web")
+
+
+@dataclass(frozen=True)
+class Part:
+    """multipart/form-data parçası."""
+    name: str
+    filename: str | None
+    content_type: str
+    data: bytes
+
+    @property
+    def text(self) -> str:
+        return self.data.decode("utf-8", "replace")
 
 
 @dataclass
@@ -44,6 +61,29 @@ class Request:
     def arg(self, name: str, default: str = "") -> str:
         return (self.query.get(name) or [default])[0]
 
+    @property
+    def content_type(self) -> str:
+        return self.headers.get("content-type", "").split(";")[0].strip().lower()
+
+    @property
+    def is_multipart(self) -> bool:
+        return self.content_type == "multipart/form-data"
+
+    def form(self) -> dict[str, list[Part]]:
+        """multipart/form-data gövdesi: alan adı → parçalar (dosya ya da düz alan)."""
+        if not self.is_multipart:
+            raise InvalidInput("multipart/form-data bekleniyor")
+        head = f"Content-Type: {self.headers['content-type']}\r\n\r\n".encode("latin-1")
+        message = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(head + self.body)
+        fields: dict[str, list[Part]] = {}
+        for part in message.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name:
+                fields.setdefault(name, []).append(Part(
+                    name, part.get_filename(), part.get_content_type(),
+                    part.get_payload(decode=True) or b""))
+        return fields
+
 
 @dataclass
 class Response:
@@ -53,8 +93,9 @@ class Response:
     headers: dict[str, str] = field(default_factory=dict)
 
     @classmethod
-    def json(cls, payload, status: int = 200) -> "Response":
-        return cls(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+    def json(cls, payload, status: int = 200, headers: dict[str, str] | None = None) -> "Response":
+        return cls(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                   headers=dict(headers or {}))
 
     @classmethod
     def file(cls, path: Path, cache: str = "private, max-age=86400") -> "Response":
@@ -73,7 +114,9 @@ class Stream:
 
 
 Handler = Callable[[Request], "Response | Stream"]
+SocketHandler = Callable[[Request, WebSocket], None]
 ErrorMapper = Callable[[int, str], Response]
+Guard = Callable[[Request], "Response | None"]
 
 
 def default_error(status: int, message: str) -> Response:
@@ -81,20 +124,43 @@ def default_error(status: int, message: str) -> Response:
 
 
 class Router:
-    def __init__(self, error_mapper: ErrorMapper = default_error):
+    def __init__(self, error_mapper: ErrorMapper = default_error, guard: Guard | None = None):
         self._routes: list[tuple[str, re.Pattern, Handler]] = []
+        self._sockets: list[tuple[re.Pattern, SocketHandler]] = []
         self.error = error_mapper
+        self.guard = guard
+
+    @staticmethod
+    def _compile(pattern: str) -> re.Pattern:
+        """`pattern` içindeki `{ad}` parçaları tek yol bölümüyle eşleşir."""
+        return re.compile("^" + re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern) + "$")
 
     def add(self, method: str, pattern: str, handler: Handler) -> None:
-        """`pattern` içindeki `{ad}` parçaları tek yol bölümüyle eşleşir."""
-        regex = re.sub(r"\{(\w+)\}", r"(?P<\1>[^/]+)", pattern)
-        self._routes.append((method, re.compile(f"^{regex}$"), handler))
+        self._routes.append((method, self._compile(pattern), handler))
+
+    def ws(self, pattern: str, handler: SocketHandler) -> None:
+        self._sockets.append((self._compile(pattern), handler))
 
     def include(self, register: Callable[["Router"], None]) -> "Router":
         register(self)
         return self
 
+    def check(self, request: Request) -> Response | None:
+        """Erişim denetimi; geçerse None."""
+        return self.guard(request) if self.guard else None
+
+    def socket_for(self, request: Request) -> SocketHandler | None:
+        for regex, handler in self._sockets:
+            match = regex.match(request.path)
+            if match:
+                request.params = {k: urllib.parse.unquote(v) for k, v in match.groupdict().items()}
+                return handler
+        return None
+
     def dispatch(self, request: Request) -> Response | Stream:
+        denied = self.check(request)
+        if denied is not None:
+            return denied
         allowed = False
         for method, regex, handler in self._routes:
             match = regex.match(request.path)
@@ -115,7 +181,8 @@ class Router:
         except AuthError as exc:
             return self.error(401, str(exc))
         except UpstreamError as exc:
-            return self.error(502, str(exc))
+            status = getattr(exc, "status", None)
+            return self.error(status if status in (401, 403, 404, 409, 413, 429) else 502, str(exc))
         except OpenMCPError as exc:
             return self.error(500, str(exc))
         except Exception as exc:
@@ -143,10 +210,40 @@ def make_handler(router: Router, *, cors: bool = False, max_body: int = 160 * 10
             request = Request(self.command, parts.path, urllib.parse.parse_qs(parts.query),
                               {k.lower(): v for k, v in self.headers.items()},
                               self.rfile.read(length) if length else b"")
+            if request.headers.get("upgrade", "").lower() == "websocket":
+                return self._upgrade(request)
             result = router.dispatch(request)
             if isinstance(result, Stream):
                 return self._stream(result)
             self._write(result)
+
+        def _upgrade(self, request: Request) -> None:
+            self.close_connection = True
+            handler = router.socket_for(request)
+            denied = router.check(request) if handler else router.error(404, "yol yok")
+            key = request.headers.get("sec-websocket-key")
+            if denied is None and not key:
+                denied = router.error(400, "Sec-WebSocket-Key yok")
+            if denied is not None:
+                return self._write(denied)
+            self.send_response(101, "Switching Protocols")
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", accept_key(key))
+            offered = [p.strip() for p in request.headers.get("sec-websocket-protocol", "").split(",")
+                       if p.strip()]
+            if offered:  # tarayıcı OpenAI istemcisi ["realtime", "openai-insecure-api-key.…"] yollar
+                self.send_header("Sec-WebSocket-Protocol",
+                                 "realtime" if "realtime" in offered else offered[0])
+            self.end_headers()
+            self.wfile.flush()
+            ws = WebSocket(self.rfile, self.wfile)
+            try:
+                handler(request, ws)
+            except Exception:
+                log.error("WS %s\n%s", request.path, traceback.format_exc())
+            finally:
+                ws.close()
 
         def _cors_headers(self) -> None:
             if cors:
@@ -154,6 +251,7 @@ def make_handler(router: Router, *, cors: bool = False, max_body: int = 160 * 10
                 self.send_header("Access-Control-Allow-Headers", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
+                self.send_header("Access-Control-Expose-Headers", "*")
 
         def _write(self, response: Response) -> None:
             self.send_response(response.status)
@@ -203,6 +301,8 @@ class Server(ThreadingHTTPServer):
     def server_bind(self):
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: aynı portu ikinci süreç alamasın
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        elif hasattr(socket, "SO_REUSEADDR"):       # POSIX: yeniden başlatmada TIME_WAIT beklenmesin
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         super().server_bind()
 
 

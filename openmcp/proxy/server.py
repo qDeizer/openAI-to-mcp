@@ -1,38 +1,40 @@
-"""OpenAI ve Anthropic uyumlu yerel proxy: Codex modellerini başka harness'lere açar.
+"""OpenAI ve Anthropic uyumlu API: Codex modellerini ve medya yeteneklerini harness'lere açar.
 
     GET  /v1/models                    model listesi
-    POST /v1/chat/completions          OpenAI Chat Completions (akışlı/akışsız, araçlar, görseller)
+    POST /v1/chat/completions          OpenAI Chat Completions (akış, araçlar, görsel/dosya,
+                                       reasoning_effort, max_tokens, response_format, web_search)
     POST /v1/responses                 Responses biçimi (ham geçiş)
     POST /v1/messages                  Anthropic Messages (Claude Code)
     POST /v1/messages/count_tokens     yaklaşık token sayımı
+    + medya (proxy.media), arama (proxy.search), realtime (proxy.realtime),
+      kullanım/hesap/ajan (proxy.account)
 
-API anahtarı doğrulanmaz; kimlik etkin openMCP hesabından gelir. Bu yüzden
-varsayılan olarak yalnızca 127.0.0.1'de dinler.
+Kimlik etkin openMCP hesabından gelir. `OPENMCP_API_KEY` tanımlıysa istekler bu anahtarı
+(`Authorization: Bearer`, `x-api-key` ya da `api-key`) taşımalıdır.
 """
 from __future__ import annotations
 
-import logging
 import time
 import uuid
 
 from openmcp.codex.events import Completed, TextDelta, ToolCallReady
 from openmcp.codex.models import resolve_model
 from openmcp.container import Container
-from openmcp.proxy import anthropic, openai_chat
+from openmcp.proxy import account, anthropic, media, openai_chat, realtime, search
 from openmcp.proxy.common import prime, sse
-from openmcp.web.http_app import Request, Response, Router, Stream, serve
+from openmcp.web.http_app import Request, Response, Router, Stream
 
 TIMEOUT = 600
 
 
-def _error(status: int, message: str) -> Response:
+def api_error(status: int, message: str) -> Response:
     # OpenAI istemcileri error.message, Anthropic istemcileri type + error.type okur.
     kind = {400: "invalid_request_error", 401: "authentication_error", 404: "not_found_error",
             429: "rate_limit_error"}.get(status, "api_error")
     return Response.json({"type": "error", "error": {"type": kind, "message": message}}, status)
 
 
-def build_router(c: Container) -> Router:
+def register_chat(c: Container):
     def events(request: dict):
         return c.responses.stream(request, timeout=TIMEOUT)
 
@@ -68,17 +70,24 @@ def build_router(c: Container) -> Router:
             return Stream(sse(event, event=event.get("type")) for event in raw)
         return Response.json(_response_object(request["model"], events(request)))
 
-    router = Router(_error)
-    router.add("GET", "/", lambda r: Response.json({"ok": True}))
-    router.add("GET", "/health", lambda r: Response.json({"ok": True}))
-    for prefix in ("/v1", ""):
-        router.add("GET", f"{prefix}/models", models)
-        router.add("POST", f"{prefix}/chat/completions", chat_completions)
-        router.add("POST", f"{prefix}/responses", responses)
-        router.add("POST", f"{prefix}/messages", messages)
-        router.add("POST", f"{prefix}/messages/count_tokens",
-                   lambda r: Response.json(anthropic.count_tokens(r.json())))
-    return router
+    def register_routes(router: Router) -> None:
+        router.add("GET", "/health", lambda r: Response.json({"ok": True}))
+        for prefix in ("/v1", ""):
+            router.add("GET", f"{prefix}/models", models)
+            router.add("POST", f"{prefix}/chat/completions", chat_completions)
+            router.add("POST", f"{prefix}/responses", responses)
+            router.add("POST", f"{prefix}/messages", messages)
+            router.add("POST", f"{prefix}/messages/count_tokens",
+                       lambda r: Response.json(anthropic.count_tokens(r.json())))
+    return register_routes
+
+
+def build_router(c: Container, guard=None) -> Router:
+    """Yalnız API rotaları (OpenAI/Anthropic biçimli hatalar)."""
+    router = Router(api_error, guard)
+    for module in (media, search, realtime, account):
+        router.include(module.register(c))
+    return router.include(register_chat(c))
 
 
 def _response_object(model: str, events) -> dict:
@@ -102,8 +111,6 @@ def _response_object(model: str, events) -> dict:
 
 
 def main(host: str = "127.0.0.1", port: int = 8788) -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    container = Container()
-    container.telemetry.startup()
-    serve(build_router(container), host, port, cors=True,
-          banner=f"openMCP proxy: http://{host}:{port}/v1  (Anthropic: http://{host}:{port})")
+    """Geriye uyumluluk: `proxy` artık birleşik sunucuyu başlatır."""
+    from openmcp.server import main as serve_all
+    serve_all(host, port)

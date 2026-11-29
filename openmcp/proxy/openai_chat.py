@@ -5,7 +5,8 @@ import time
 import uuid
 from collections.abc import Iterable, Iterator
 
-from openmcp.codex.events import Completed, StreamEvent, TextDelta, ToolCallReady
+from openmcp.codex.events import (Citation, Completed, ReasoningDelta, StreamEvent, TextDelta,
+                                  ToolCallReady)
 from openmcp.codex.models import resolve_model
 from openmcp.proxy.common import cached_tokens, function_call, function_output, function_tool, sse
 
@@ -31,11 +32,15 @@ def _parts(content, role: str) -> list[dict]:
             continue
         if part.get("type") in ("text", "input_text", "output_text") and part.get("text"):
             parts.append({"type": text_type, "text": part["text"]})
-        elif part.get("type") == "image_url" and role != "assistant":
+        elif part.get("type") in ("image_url", "input_image") and role != "assistant":
             image = part.get("image_url")
             url = image.get("url") if isinstance(image, dict) else image
             if url:
-                parts.append({"type": "input_image", "image_url": url})
+                item = {"type": "input_image", "image_url": url}
+                detail = image.get("detail") if isinstance(image, dict) else part.get("detail")
+                if detail in ("low", "high", "auto"):
+                    item["detail"] = detail
+                parts.append(item)
         elif part.get("type") == "file" and role != "assistant":
             file = part.get("file") or {}
             if file.get("file_data"):
@@ -76,7 +81,17 @@ def to_responses(body: dict) -> dict:
              for fn in ((t.get("function") or {}) for t in body.get("tools") or []
                         if isinstance(t, dict) and t.get("type", "function") == "function")
              if fn.get("name")]
+    if body.get("web_search_options") is not None or any(
+            isinstance(t, dict) and str(t.get("type", "")).startswith("web_search")
+            for t in body.get("tools") or []):
+        tools.append({"type": "web_search"})
     effort = body.get("reasoning_effort") or (body.get("reasoning") or {}).get("effort")
+    reasoning = None
+    if effort:
+        reasoning = {"effort": effort}
+        if effort not in ("none", "minimal"):
+            reasoning["summary"] = "auto"   # reasoning_content olarak akıtılır
+    limit = body.get("max_completion_tokens") or body.get("max_tokens") or body.get("max_output_tokens")
     return {
         "model": resolve_model(body.get("model")),
         "instructions": "\n\n".join(instructions) or None,
@@ -84,17 +99,35 @@ def to_responses(body: dict) -> dict:
         "tools": tools or None,
         "tool_choice": _tool_choice(body.get("tool_choice")) if tools else None,
         "parallel_tool_calls": body.get("parallel_tool_calls"),
-        "reasoning": {"effort": effort} if effort else None,
+        "reasoning": reasoning,
+        "max_output_tokens": int(limit) if limit else None,
+        "text": text_options(body),
     }
+
+
+def text_options(body: dict) -> dict | None:
+    """`response_format` + `verbosity` → Responses `text` alanı."""
+    fmt = body.get("response_format") or {}
+    out: dict = {"verbosity": body.get("verbosity") or "low"}
+    if fmt.get("type") == "json_object":
+        out["format"] = {"type": "json_object"}
+    elif fmt.get("type") == "json_schema":
+        spec = fmt.get("json_schema") or {}
+        out["format"] = {"type": "json_schema", "name": spec.get("name") or "response",
+                         "schema": spec.get("schema") or {}, "strict": bool(spec.get("strict"))}
+    return out if (out.get("format") or body.get("verbosity")) else None
 
 
 # ---------------------------------------------------------------------- yanıt
 
 def _usage(usage: dict) -> dict:
     prompt, completion = int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+    details = usage.get("output_tokens_details") or {}
+    reasoning = int(details.get("reasoning_tokens") or 0) if isinstance(details, dict) else 0
     return {"prompt_tokens": prompt, "completion_tokens": completion,
             "total_tokens": prompt + completion,
-            "prompt_tokens_details": {"cached_tokens": cached_tokens(usage)}}
+            "prompt_tokens_details": {"cached_tokens": cached_tokens(usage)},
+            "completion_tokens_details": {"reasoning_tokens": reasoning}}
 
 
 def _finish(done: Completed | None, has_tools: bool) -> str:
@@ -110,16 +143,29 @@ def _tool_call(index: int, call) -> dict:
             "function": {"name": call.name, "arguments": call.arguments_raw or "{}"}}
 
 
+def _annotation(cite: Citation) -> dict:
+    return {"type": "url_citation", "url_citation": {
+        "url": cite.url, "title": cite.title, "start_index": cite.start, "end_index": cite.end}}
+
+
 def completion(model: str, events: Iterable[StreamEvent]) -> dict:
-    text, calls, done = [], [], None
+    text, thoughts, cites, calls, done = [], [], [], [], None
     for event in events:
         if isinstance(event, TextDelta):
             text.append(event.text)
+        elif isinstance(event, ReasoningDelta):
+            thoughts.append(event.text)
+        elif isinstance(event, Citation):
+            cites.append(_annotation(event))
         elif isinstance(event, ToolCallReady):
             calls.append(event.call)
         elif isinstance(event, Completed):
             done = event
     message: dict = {"role": "assistant", "content": "".join(text) or None}
+    if thoughts:
+        message["reasoning_content"] = "".join(thoughts)
+    if cites:
+        message["annotations"] = cites
     if calls:
         message["tool_calls"] = [{k: v for k, v in _tool_call(i, c).items() if k != "index"}
                                  for i, c in enumerate(calls)]
@@ -143,6 +189,10 @@ def stream(model: str, events: Iterator[StreamEvent], include_usage: bool) -> It
         for event in events:
             if isinstance(event, TextDelta):
                 yield chunk({"content": event.text})
+            elif isinstance(event, ReasoningDelta):
+                yield chunk({"reasoning_content": event.text})
+            elif isinstance(event, Citation):
+                yield chunk({"annotations": [_annotation(event)]})
             elif isinstance(event, ToolCallReady):
                 yield chunk({"tool_calls": [_tool_call(calls, event.call)]})
                 calls += 1

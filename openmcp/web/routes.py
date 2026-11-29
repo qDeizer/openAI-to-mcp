@@ -4,7 +4,6 @@ Her `register_*` işlevi yalnızca kendi alanının rotalarını kaydeder; işi 
 """
 from __future__ import annotations
 
-import threading
 import webbrowser
 
 from openmcp import __version__
@@ -12,8 +11,8 @@ from openmcp.auth import parse_auth_json
 from openmcp.config import DEFAULT_IMAGE_MODEL, PACKAGE_DIR
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
-from openmcp.voice.broker import DEFAULT_INSTRUCTIONS, DEFAULT_VOICE, VOICES
-from openmcp.web.http_app import Request, Response, Router, serve
+from openmcp.realtime.live import DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_VOICE, LIVE_VOICES
+from openmcp.web.http_app import Request, Response, Router
 from openmcp.web.jobs import Busy, JobQueue
 
 STATIC = PACKAGE_DIR / "web" / "static"
@@ -120,32 +119,33 @@ def register_accounts(c: Container):
 
 def register_voice(c: Container):
     def status(r: Request) -> Response:
-        return Response.json({"ok": True, "auth": c.auth.status(), "voices": list(VOICES),
-                              "defaultVoice": DEFAULT_VOICE,
-                              "handoff": "client" if c.voice.client_handoff else "server"})
+        return Response.json({"ok": True, "auth": c.auth.status(), "voices": list(LIVE_VOICES),
+                              "defaultVoice": DEFAULT_LIVE_VOICE, "protocol": "live",
+                              "handoff": "client"})
 
     def session(r: Request) -> Response:
         body = r.json()
-        result = c.voice.start(str(body.get("offer") or ""), voice=str(body.get("voice") or DEFAULT_VOICE),
-                               instructions=str(body.get("instructions") or DEFAULT_INSTRUCTIONS))
+        result = c.voice.start_live(str(body.get("offer") or ""),
+                                    voice=str(body.get("voice") or DEFAULT_LIVE_VOICE),
+                                    instructions=str(body.get("instructions") or DEFAULT_INSTRUCTIONS),
+                                    history=body.get("history"))
         return Response.json({"ok": True, **result})
 
-    def stop(r: Request) -> Response:
-        c.voice.stop(str(r.json().get("threadId") or "").strip() or None)
-        return Response.json({"ok": True})
-
     def delegate(r: Request) -> Response:
-        request = str(r.json().get("request") or "").strip()
+        body = r.json()
+        request = str(body.get("request") or "").strip()
         if not request:
             raise InvalidInput("istek boş")
-        return Response.json({"ok": True, "text": c.delegation.run(request)})
+        return Response.json({"ok": True, "text": c.delegation.run(
+            request, session=str(body.get("session") or "web"),
+            context=str(body.get("context") or ""), model=body.get("model") or None)})
 
     def register(router: Router) -> None:
         router.add("GET", "/api/status", status)
-        router.add("GET", "/api/voices", lambda r: Response.json({"voices": list(VOICES),
-                                                                  "default": DEFAULT_VOICE}))
+        router.add("GET", "/api/voices", lambda r: Response.json({"voices": list(LIVE_VOICES),
+                                                                  "default": DEFAULT_LIVE_VOICE}))
         router.add("POST", "/api/session", session)
-        router.add("POST", "/api/stop", stop)
+        router.add("POST", "/api/stop", lambda r: Response.json({"ok": True}))
         router.add("POST", "/api/delegate", delegate)
     return register
 
@@ -160,12 +160,7 @@ def build_router(c: Container) -> Router:
             .include(register_voice(c)))
 
 
-def main(host: str = "127.0.0.1", port: int = 8770) -> None:
-    container = Container()
-    container.telemetry.startup()
-    threading.Thread(target=container.gallery.prefetch_thumbnails, daemon=True).start()
-    try:
-        serve(build_router(container), host, port,
-              banner=f"openMCP arayüzü: http://{host}:{port}  ·  sesli oturum: http://{host}:{port}/voice")
-    finally:
-        container.close()
+def main(host: str = "127.0.0.1", port: int = 8788) -> None:
+    """Geriye uyumluluk: web arayüzü artık birleşik sunucunun parçası."""
+    from openmcp.server import main as serve_all
+    serve_all(host, port)

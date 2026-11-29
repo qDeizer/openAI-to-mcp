@@ -72,10 +72,13 @@ class AttestationWiringTests(unittest.TestCase):
             def __init__(self, creds): self._creds = creds
             def credentials(self, *a, **k): return self._creds
         try:
-            rt._Session(_Auth(Credentials(access_token="t", account_id="a", is_chatgpt=True)), None, "sid")
+            from openmcp.realtime.upstream import RealtimeUpstream
+            chatgpt = _Auth(Credentials(access_token="t", account_id="a", is_chatgpt=True))
+            rt._Session(RealtimeUpstream(chatgpt, "sid"), None)
             self.assertIn("x-oai-attestation", dict(captured["headers"]))
             captured.clear()
-            rt._Session(_Auth(Credentials(access_token="sk", is_chatgpt=False)), None, "sid")
+            api_key = _Auth(Credentials(access_token="sk", is_chatgpt=False))
+            rt._Session(RealtimeUpstream(api_key, "sid"), None)
             self.assertNotIn("x-oai-attestation", dict(captured["headers"]))
         finally:
             for k, v in saved.items():

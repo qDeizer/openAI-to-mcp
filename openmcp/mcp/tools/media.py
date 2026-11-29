@@ -1,10 +1,12 @@
 """Medya araçları: görsel üretim/düzenleme/animasyon, galeri, seslendirme, transkripsiyon."""
 from __future__ import annotations
 
+import base64
 import mimetypes
 from pathlib import Path
 
-from openmcp.audio.realtime import DEFAULT_VOICE, VOICES, save_wav, wav_to_pcm
+from openmcp.audio import codec
+from openmcp.audio.realtime import DEFAULT_VOICE, VOICES, save_wav
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
 from openmcp.images.gif import LAYOUTS
@@ -62,25 +64,28 @@ def tools(c: Container) -> list[Tool]:
                 .binary("image", data, mimetypes.guess_type(path.name)[0] or "image/png"))
 
     def speak(args: dict) -> ToolResult:
+        fmt = str(args.get("format") or "wav").lower()
         result = c.audio.speak(args["text"], voice=args.get("voice") or DEFAULT_VOICE,
-                               account=args.get("account"), instructions=args.get("instructions"))
-        name = Path(str(args.get("name") or "speech")).stem + ".wav"
-        path = save_wav(result.pop("wav"), c.settings.data_dir / "audio" / name)
-        wav = path.read_bytes()
-        return ToolResult.json({**result, "path": str(path)}).binary("audio", wav, "audio/wav")
+                               account=args.get("account"), instructions=args.get("instructions"),
+                               speed=args.get("speed"))
+        audio, mime = codec.encode(result.pop("pcm"), fmt)
+        result.pop("wav", None)
+        name = Path(str(args.get("name") or "speech")).stem + "." + fmt
+        path = save_wav(audio, c.settings.data_dir / "audio" / name)
+        return ToolResult.json({**result, "path": str(path), "format": fmt}).binary("audio", audio, mime)
 
     def listen(args: dict) -> dict:
-        source = str(args["audio"])
-        if is_data_url(source):
-            data, _ = decode_data_url(source)
-        else:
-            path = Path(source).expanduser()
-            if not path.is_file():
-                raise InvalidInput(f"Ses dosyası yok: {source}")
-            data = path.read_bytes()
-        pcm, rate = wav_to_pcm(data)
+        data, filename = _audio_source(str(args["audio"]))
+        pcm, rate = codec.to_pcm(data, filename)
         return c.audio.listen(pcm, rate=rate, account=args.get("account"),
-                              language=args.get("language"))
+                              language=args.get("language"), prompt=args.get("prompt"),
+                              model=args.get("model"))
+
+    def delete_image(args: dict) -> dict:
+        name = str(args.get("name") or "")
+        if not c.gallery.delete(name):
+            raise InvalidInput(f"Görsel yok: {name}")
+        return {"ok": True, "deleted": name}
 
     return [
         Tool("generate_image", "İstemden görsel üretir; dosyayı galeriye kaydeder ve görseli döndürür.",
@@ -96,14 +101,36 @@ def tools(c: Container) -> list[Tool]:
              list_gallery),
         Tool("get_image", "Galerideki görseli ve metasını döndürür.",
              schema({"name": {"type": "string"}}, ["name"]), get_image),
-        Tool("speak", "Metni sese çevirir; WAV kaydeder ve sesi MCP içeriği olarak döndürür.",
+        Tool("delete_image", "Galeriden görseli siler.",
+             schema({"name": {"type": "string"}}, ["name"]), delete_image),
+        Tool("speak", "Metni sese çevirir (TTS); dosyayı kaydeder ve sesi MCP içeriği olarak döndürür.",
              schema({"text": {"type": "string"},
                      "voice": {"type": "string", "enum": list(VOICES), "default": DEFAULT_VOICE},
+                     "format": {"type": "string", "enum": list(codec.OUTPUT_FORMATS), "default": "wav"},
+                     "speed": {"type": "number", "minimum": 0.25, "maximum": 1.5},
                      "name": {"type": "string", "description": "Dosya adı (uzantısız)"},
-                     "instructions": {"type": "string"}, "account": ACCOUNT}, ["text"]),
+                     "instructions": {"type": "string", "description": "Üslup/ton"},
+                     "account": ACCOUNT}, ["text"]),
              speak),
-        Tool("listen", "16 bit mono WAV sesi yazıya çevirir (dosya yolu ya da data URL).",
+        Tool("listen", "Sesi yazıya çevirir (STT). WAV/MP3/OGG/M4A/WEBM: dosya yolu, data URL "
+             "ya da base64.",
              schema({"audio": {"type": "string"}, "language": {"type": "string"},
+                     "prompt": {"type": "string", "description": "Bağlam/özel isimler"},
+                     "model": {"type": "string", "enum": ["gpt-4o-mini-transcribe",
+                                                          "gpt-4o-transcribe", "whisper-1"]},
                      "account": ACCOUNT}, ["audio"]),
              listen),
     ]
+
+
+def _audio_source(source: str) -> tuple[bytes, str | None]:
+    """Ses girdisi: data URL, dosya yolu ya da çıplak base64 → (baytlar, dosya adı)."""
+    if is_data_url(source):
+        return decode_data_url(source)[0], None
+    path = Path(source).expanduser()
+    if len(source) < 1024 and path.is_file():
+        return path.read_bytes(), path.name
+    try:
+        return base64.b64decode(source, validate=True), None
+    except ValueError:
+        raise InvalidInput(f"Ses dosyası yok: {source[:120]}") from None

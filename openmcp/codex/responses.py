@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING, Protocol
 from openmcp.auth import AuthService, Credentials
 from openmcp.codex.attestation import AttestationStrategy
 from openmcp.codex.environment import CodexEnvironment, SessionIds
-from openmcp.codex.events import (TERMINAL_EVENTS, Completed, EventParser, StreamEvent, TextDelta,
-                                  ToolCall, ToolCallReady)
+from openmcp.codex.events import (TERMINAL_EVENTS, Citation, Completed, EventParser, ReasoningDelta,
+                                  StreamEvent, TextDelta, ToolCall, ToolCallReady)
 from openmcp.errors import InvalidInput, TransportUnavailable, UpstreamError
 from openmcp.transport import http
 from openmcp.transport.identity import CLI, CODEX_VERSION, DESKTOP, RESPONSES_WS_BETA
@@ -48,12 +48,18 @@ class ChatResult:
     usage: dict = field(default_factory=dict)
     response_id: str | None = None
     transport: str | None = None
+    citations: list[Citation] = field(default_factory=list)
+    reasoning: str = ""
 
     def to_dict(self) -> dict:
         out = {"text": self.text, "response_id": self.response_id,
                "usage": self.usage, "transport": self.transport}
         if self.tool_calls:
             out["tool_calls"] = [c.to_dict() for c in self.tool_calls]
+        if self.citations:
+            out["citations"] = [c.to_dict() for c in self.citations]
+        if self.reasoning:
+            out["reasoning"] = self.reasoning
         return out
 
 
@@ -411,6 +417,11 @@ class WebSocketTransport:
         return json.dumps(frame, ensure_ascii=False)
 
 
+def _has_hosted_tools(request: dict) -> bool:
+    return any(isinstance(t, dict) and t.get("type") not in ("function", "custom")
+               for t in request.get("tools") or [])
+
+
 def _model_effort(request: dict) -> tuple[str, str]:
     return str(request.get("model") or ""), (request.get("reasoning") or {}).get("effort") or "medium"
 
@@ -441,17 +452,23 @@ class ResponsesClient:
                  timeout: float = 300, on_delta: Callable[[str], None] | None = None) -> ChatResult:
         result = ChatResult()
         parts: list[str] = []
+        thoughts: list[str] = []
         for used, event in self._stream(request, account, transport, timeout):
             result.transport = used
             if isinstance(event, TextDelta):
                 parts.append(event.text)
                 if on_delta:
                     on_delta(event.text)
+            elif isinstance(event, ReasoningDelta):
+                thoughts.append(event.text)
+            elif isinstance(event, Citation):
+                result.citations.append(event)
             elif isinstance(event, ToolCallReady):
                 result.tool_calls.append(event.call)
             elif isinstance(event, Completed):
                 result.response_id, result.usage = event.response_id, event.usage
         result.text = "".join(parts)
+        result.reasoning = "".join(thoughts)
         return result
 
     def stream_raw(self, request: dict, *, account: str | None = None, transport: str = "auto",
@@ -472,7 +489,12 @@ class ResponsesClient:
              timeout: float) -> Iterator[tuple[str, dict]]:
         if transport not in TRANSPORTS:
             raise InvalidInput(f"Geçersiz taşıma: {transport} ({', '.join(TRANSPORTS)})")
-        order = ["ws", "sse"] if transport == "auto" else [transport]
+        # Barındırılan araçlar (web_search…) WS üzerinde hiç olay döndürmüyor (ölçüldü: 90 sn
+        # sessizlik, aynı istek SSE'de 4 sn). `auto` bu isteklerde doğrudan SSE kullanır.
+        if transport == "auto":
+            order = ["sse"] if _has_hosted_tools(request) else ["ws", "sse"]
+        else:
+            order = [transport]
         request = self._normalize(request)
         session_id = self._conversation_id(request, account)
         request.setdefault("prompt_cache_key", session_id)   # kayıttaki gibi: anahtar = oturum

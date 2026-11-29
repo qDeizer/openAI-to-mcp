@@ -6,6 +6,7 @@ istemci tarafında `history` ile taşınır.
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Iterable
 
 from openmcp.codex.models import resolve_model
@@ -20,6 +21,9 @@ RESEARCH_SYSTEM = (
     "Kaynağı olmayan iddiayı 'doğrulanamadı' diye işaretle."
 )
 _URL = re.compile(r"https?://[^\s)\]>\"']+")
+_CITE_MARK = re.compile(r"\(\[[^\]]*\]\([^)]*\)\)|[*_`]")
+_UTM = re.compile(r"(?<=[?&])utm_source=openai&?")
+SEARCH_MODEL = "gpt-6-luna"     # ölçüldü: web aramalı kısa yanıt ~4 sn
 
 
 def message(text: str, role: str = "user") -> dict:
@@ -72,6 +76,49 @@ class ChatService:
             prompt = f"{query} (Kısa yanıt; kaynak ver.)"
         result = self.chat(prompt, model=model, effort="high" if depth == "deep" else "medium",
                            account=account, system=RESEARCH_SYSTEM,
-                           tools=[{"type": "web_search"}], timeout=600, on_delta=on_delta)
-        sources = sorted(set(_URL.findall(result["text"])))
-        return {**result, "sources": sources, "source_count": len(sources)}
+                           tools=[{"type": "web_search"}], timeout=900, on_delta=on_delta)
+        results = search_results(result)
+        sources = list(dict.fromkeys([r["url"] for r in results] + _URL.findall(result["text"])))
+        return {**result, "results": results, "sources": sources, "source_count": len(sources)}
+
+    def search(self, query: str, *, max_results: int = 5, model: str = SEARCH_MODEL,
+               account: str | None = None) -> dict:
+        """Hızlı web araması; 9router `/v1/search` yanıt biçimi (results + answer)."""
+        if not query or not query.strip():
+            raise InvalidInput("`query` boş olamaz")
+        started = time.monotonic()
+        result = self.chat(f"{query.strip()}\n\n(Web'de ara. En fazla {max_results} farklı "
+                           "kaynaktan kısa ve kaynaklı yanıt ver.)",
+                           model=model, effort="low", account=account,
+                           tools=[{"type": "web_search"}], timeout=300)
+        elapsed = int((time.monotonic() - started) * 1000)
+        results = search_results(result)[:max(1, max_results)]
+        return {"provider": "openai-web-search", "query": query.strip(), "results": results,
+                "answer": result["text"].strip() or None, "model": result["model"],
+                "usage": {"queries_used": 1, "search_cost_usd": 0, **(result.get("usage") or {})},
+                "metrics": {"response_time_ms": elapsed, "upstream_latency_ms": elapsed,
+                            "total_results_available": len(results)},
+                "errors": []}
+
+
+def search_results(result: dict) -> list[dict]:
+    """Yanıttaki `url_citation`ları tekilleştirip 9router sonuç biçimine çevirir."""
+    text, seen, out = result.get("text") or "", set(), []
+    for cite in result.get("citations") or []:
+        url = _UTM.sub("", cite.get("url") or "").rstrip("?&")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append({"title": cite.get("title") or "", "url": url,
+                    "display_url": re.sub(r"^https?://(www\.)?", "", url).split("?")[0],
+                    "snippet": _snippet(text, cite.get("start_index")), "position": len(out) + 1})
+    return out
+
+
+def _snippet(text: str, start) -> str:
+    """Kaynak işaretinden önceki cümle: citation indeksleri işaretin kendisini gösterir."""
+    if not isinstance(start, int) or start <= 0:
+        return ""
+    before = _CITE_MARK.sub("", text[:start]).rstrip()
+    cut = max(before.rfind(". ", 0, len(before) - 1), before.rfind("\n"))
+    return before[cut + 1:].strip()[-300:]

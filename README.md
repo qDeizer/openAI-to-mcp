@@ -1,63 +1,98 @@
-# OpenAI-to-MCP (`openmcp`)
+# openMCP
 
-ChatGPT/Codex yeteneklerini **MCP sunucusu + OpenAI/Anthropic uyumlu proxy +
-web arayüzü + CLI** olarak sunan bir köprü. Sohbet, web araştırması, Codex ajanı,
-görsel/GIF, ses ve realtime sesli oturumu tek pakette toplar; gerçek masaüstü
-istemcisinin kimlik (attestation, cihaz kimliği) ve telemetri imzasını birebir
-yeniden üretir — böylece klasik `/backend-api/conversation` ucu da "Unusual
-activity" duvarına takılmadan çalışır.
+ChatGPT/Codex hesabının yeteneklerini (sohbet, web araması ve derin araştırma, Codex
+ajanı, görsel/GIF, TTS/STT, canlı sesli oturum, realtime araç çağrısı, kalan kullanım)
+**tek serviste** hem OpenAI uyumlu **API** hem **MCP** olarak sunar.
 
 | Arayüz | Komut | Ne |
 | --- | --- | --- |
-| MCP sunucusu | `python -m openmcp mcp` | stdio JSON-RPC, 21 araç |
-| Web arayüzü | `python -m openmcp web` | `http://127.0.0.1:8770` galeri, `/voice` sesli oturum |
-| Proxy | `python -m openmcp proxy` | `http://127.0.0.1:8788/v1` OpenAI + Anthropic uyumlu |
-| CLI | `python -m openmcp <komut>` | image, chat, research, speak, listen, agent, usage, models, accounts |
+| Birleşik sunucu | `python -m openmcp serve` | `:8788` → `/v1` API · `/mcp` MCP (HTTP) · `/` web · `/voice` canlı ses |
+| MCP (stdio) | `python -m openmcp mcp` | stdio JSON-RPC (Claude Code vb.) |
+| CLI | `python -m openmcp <komut>` | image, chat, search, research, speak, listen, agent, usage, models, accounts |
 
-| Arayüz | Komut | Ne |
-| --- | --- | --- |
-| MCP sunucusu | `python -m openmcp mcp` | stdio JSON-RPC, 21 araç |
-| Web arayüzü | `python -m openmcp web` | `http://127.0.0.1:8770` galeri, `/voice` sesli oturum |
-| Proxy | `python -m openmcp proxy` | `http://127.0.0.1:8788/v1` OpenAI + Anthropic uyumlu |
-| CLI | `python -m openmcp <komut>` | image, chat, research, speak, listen, agent, usage, models, accounts |
-
-Gereksinim: Python 3.11+ (zstd yanıtları için 3.14+) ve `pip install websockets`.
-Kimlik, Codex CLI'nin `~/.codex/auth.json` dosyasından gelir; token süresi
-dolmadan kendiliğinden yenilenir, yenilenen değer aynı dosyaya atomik yazılır.
+`proxy` ve `web` komutları geriye uyumluluk için `serve`'ü başlatır. Gereksinim:
+Python 3.11+ ve `pip install websockets`. MP3/OGG/OPUS/M4A ses için `ffmpeg`
+(`OPENMCP_FFMPEG` ya da PATH); WAV/PCM ffmpeg'siz çalışır. Kimlik Codex CLI'nin
+`~/.codex/auth.json` dosyasından gelir; token kendiliğinden yenilenir.
 
 ## Kurulum
 
 ```powershell
-claude mcp add openmcp -- python -m openmcp mcp        # openMCP klasöründe çalıştır
-# ya da kurup her yerden:
-pip install -e C:\Users\deizer\Desktop\Project\openMCP
-claude mcp add openmcp -- openmcp mcp
+python -m openmcp serve                                  # API + MCP + web, tek port
+claude mcp add --transport http openmcp http://127.0.0.1:8788/mcp
+# ya da stdio:
+claude mcp add openmcp -- python -m openmcp mcp
 ```
 
-Ortam değişkenleri: `OPENMCP_HOME` (veri klasörü, varsayılan `openMCP/data`),
-`CODEX_HOME` (varsayılan `~/.codex`), `CODEX_BIN` (codex yolu).
-Eski galeriyi taşımak için `imgcli/out` klasörünü `openMCP/data/out` olarak kopyala.
+Ortam değişkenleri: `OPENMCP_HOME` (veri klasörü), `CODEX_HOME` (varsayılan `~/.codex`),
+`CODEX_BIN`, `OPENMCP_FFMPEG`, `OPENMCP_API_KEY` (virgülle birden çok; tanımlıysa `/v1` ve
+`/mcp` isteklerinde `Authorization: Bearer`, `x-api-key` ya da tarayıcı realtime alt
+protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 
-## MCP araçları
+## Özellik matrisi (API ↔ MCP)
 
-| Grup | Araçlar |
-| --- | --- |
-| Metin | `chat`, `research`, `agent`, `usage`, `models` |
-| Medya | `generate_image`, `edit_image`, `animate_image`, `list_gallery`, `get_image`, `speak`, `listen` |
-| Sesli oturum | `voice_session`, `voice_delegate`, `voice_stop`, `voices` |
-| Hesap | `account_status`, `use_account`, `refresh_account`, `login`, `login_status` |
+| Yetenek | API (OpenAI/9router biçimi) | MCP aracı |
+| --- | --- | --- |
+| Sohbet (akış, araç çağrısı, görsel/dosya girdisi, `reasoning_effort`, `max_tokens`, `response_format` json_schema, `verbosity`, `reasoning_content`, kaynaklar) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | `chat` |
+| Model listesi | `GET /v1/models` | `models` |
+| Hızlı web araması | `POST /v1/search` (9router: `results[] + answer`) | `web_search` |
+| Derin araştırma (kaynakçalı rapor, SSE akışı) | `POST /v1/research` (`stream: true`) | `research` |
+| Görsel üret / düzenle / GIF | `POST /v1/images/generations`, `/v1/images/edits` | `generate_image`, `edit_image`, `animate_image` |
+| Galeri | `GET /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
+| TTS | `POST /v1/audio/speech` (wav, pcm, mp3, opus, aac, flac) | `speak` |
+| STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` |
+| Realtime (GA, araç çağrısı, VAD) | `WS /v1/realtime?model=gpt-realtime` | — (kalıcı soket MCP'ye uymaz) |
+| Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
+| Canlı sesli oturum (GA Live, devretmeli) | `POST /v1/live/sessions` | `voice_session`, `voice_delegate`, `voices` |
+| Kalan kullanım | `GET /v1/usage`, `GET /v1/key/status` (9router) | `usage` |
+| Codex ajanı | `POST /v1/agent` | `agent` |
+| Hesaplar | `GET /v1/accounts`, `POST /v1/accounts/{id}/activate\|refresh` | `account_status`, `use_account`, `refresh_account`, `login`, `login_status`, `import_account`, `remove_account` |
 
-## Proxy
+## Canlı ses + LLM aynı sohbette (ChatGPT sesli modu gibi)
 
-```powershell
-$env:OPENAI_BASE_URL = "http://127.0.0.1:8788/v1"; $env:OPENAI_API_KEY = "sk-local"
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8788"; $env:ANTHROPIC_AUTH_TOKEN = "sk-local"
+OpenAI'nin GA Live sözleşmesi kullanılır: ses modeli (gpt-live) konuşmayı yürütür, iş
+gerektiren her isteği **istemciye devreder**; istemci işi LLM'e (araçlar, web araması)
+yaptırır ve sonucu ses modeline konuşturur.
+
+```
+istemci ──SDP offer──▶ POST /v1/live/sessions ──▶ OpenAI  (ses doğrudan WebRTC)
+veri kanalı "oai-events":
+  ◀ session.input_transcript.delta / session.output_transcript.delta
+  ◀ session.delegation.created {delegation:{id}}
+  ▶ (LLM işi yapar: /v1/chat/completions ya da voice_delegate)
+  ▶ session.commentary.append {delegation_id, content}
 ```
 
-Gerçek akış (token token), araç çağrısı ↔ araç sonucu döngüsü, görseller ve
-önbellek kullanımı (`cached_tokens` / `cache_read_input_tokens`) her iki biçimde
-de iletilir. Anthropic `web_search` sunucu aracı Codex `web_search`'üne çevrilir.
-API anahtarı doğrulanmaz; bu yüzden yalnızca `127.0.0.1`'de dinler.
+Hermes'in `voice.voice_chat_mode: gpt-live` modu bu sözleşmeyi birebir kullanır:
+`voice.gpt_live.base_url: http://127.0.0.1:8788/v1`. Dahili `/voice` sayfası da aynı akışı
+kullanır (devirler web araması açık `DelegationRunner`'a gider; `?say=metin` mikrofonu
+TTS ile değiştirir, test/demo için).
+
+Realtime araç çağrısı (OpenAI Realtime GA): `session.update` içinde `tools` →
+`response.function_call_arguments.done` → istemci `conversation.item.create`
+(`function_call_output`) + `response.create`. WS relay olayları değiştirmez.
+
+## Hermes bağlantısı (örnek `config.yaml`)
+
+```yaml
+custom_providers:
+  - name: openMCP
+    base_url: http://127.0.0.1:8788/v1
+    key_env: OPENMCP_API_KEY
+mcp_servers:
+  openmcp:
+    url: http://127.0.0.1:8788/mcp
+    headers: {Authorization: "Bearer ${OPENMCP_API_KEY}"}
+stt:
+  provider: openai
+  openai: {base_url: http://127.0.0.1:8788/v1, model: gpt-4o-mini-transcribe}
+tts:
+  provider: openai
+  openai: {base_url: http://127.0.0.1:8788/v1, model: gpt-4o-mini-tts, voice: marin}
+voice:
+  voice_chat_mode: gpt-live
+  gpt_live: {base_url: http://127.0.0.1:8788/v1, voice: marin}
+```
 
 ## İstemci paritesi: kimlik ve telemetri
 
@@ -103,13 +138,15 @@ openmcp/
   transport/   başlık sırasını koruyan HTTPS istemcisi, istemci kimlik profilleri
   auth/        AccountStore (kalıcılık) · OAuthClient (ağ) · AuthService (politika) · LoginManager (PKCE)
   codex/       ResponsesClient (WS/SSE taşıma stratejileri + ortak olay ayrıştırıcı),
-               ChatService, ModelCatalog, UsageService, CodexAgent, AppServer
+               ChatService (sohbet, web araması, araştırma), ModelCatalog, UsageService, CodexAgent
   images/      raster (PNG/palet), gif (sprite sheet→GIF), client (uç zarfı), gallery, service
-  audio/       realtime TTS/ASR
-  voice/       VoiceBroker (SDP sinyalleşmesi), DelegationRunner
-  mcp/         protocol (araçtan bağımsız JSON-RPC), tools/<grup>.py, server
-  web/         http_app (küçük yönlendirici + akış), jobs (iş kuyruğu), routes, static/
-  proxy/       openai_chat, anthropic (çevirmenler), server
+  audio/       realtime (TTS/STT), codec (her biçim ↔ PCM16, ffmpeg)
+  realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (GA Live + WebRTC calls), relay (WS)
+  voice/       DelegationRunner (sesli devirleri LLM'e yaptırır, web araması açık)
+  mcp/         protocol (araçtan bağımsız JSON-RPC), http (Streamable HTTP), tools/<grup>.py, server
+  web/         http_app (yönlendirici, akış, WebSocket, multipart), websocket, routes, static/
+  proxy/       openai_chat, anthropic (çevirmenler), media, search, realtime, account, server
+  server.py    birleşik sunucu: API + MCP + web tek portta (Mux, ApiKeyGuard)
 ```
 
 - Her katman yalnızca altındakine bağımlıdır; nesneleri yalnızca `Container` kurar.
@@ -124,15 +161,20 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-28 çevrimdışı test: PNG çözme, LZW gidiş-dönüş, sprite sheet→GIF, olay
-ayrıştırma, OpenAI/Anthropic çevirisi ve akışı, hesap deposu ve token yenileme,
-görsel servisi, iş kuyruğu, MCP protokolü, proxy rotaları.
+267 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
+çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 
 ## Bilinen uç davranışları (ölçüldü)
 
 - Görsel ucu `size` parametresini yok sayıyor; en-boy oranını model seçiyor
   (eski kodda da aynı). GIF dilimleme gerçek boyuttan yapıldığı için etkilenmez.
 - Görsel ucu `n`i yok sayıyor; varyasyonlar paralel ayrı isteklerdir.
+- Barındırılan araçlar (`web_search`) Codex WS taşımasında hiç olay döndürmüyor (90 sn
+  sessizlik); aynı istek SSE'de ~4 sn. `auto` taşıma bu isteklerde doğrudan SSE kullanır.
+- ChatGPT kimliğiyle: `wss://api.openai.com/v1/realtime` (araç çağrısı dahil) ve
+  `POST api.openai.com/v1/realtime/calls` çalışıyor; GA Live yalnız
+  `chatgpt.com/backend-api/codex/live/sessions` üzerinden (api.openai.com 403).
 - Üst düzey `instructions` önek önbelleğini tamamen kapatıyor (4 tur boyunca 0); sistem istemi
   bu yüzden gerçek istemci gibi `developer` mesajı olarak gönderilir.
 - WS akışı masaüstü uygulamasının kaydıyla aynı: ön ısıtma (`generate:false`), konuşma başına

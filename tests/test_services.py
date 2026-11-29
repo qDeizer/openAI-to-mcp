@@ -190,11 +190,12 @@ class McpTests(unittest.TestCase):
             server = build_mcp(Container(s))
             names = {t["name"] for t in server.handle({"jsonrpc": "2.0", "id": 1,
                                                        "method": "tools/list"})["result"]["tools"]}
-            self.assertEqual(names, {"chat", "research", "agent", "usage", "models", "generate_image",
-                                     "edit_image", "animate_image", "list_gallery", "get_image",
-                                     "speak", "listen", "voice_session", "voice_delegate",
-                                     "voice_stop", "voices", "account_status", "use_account",
-                                     "refresh_account", "login", "login_status"})
+            self.assertEqual(names, {"chat", "web_search", "research", "agent", "usage", "models",
+                                     "generate_image", "edit_image", "animate_image",
+                                     "list_gallery", "get_image", "delete_image", "speak",
+                                     "listen", "voice_session", "voice_delegate", "voices",
+                                     "account_status", "use_account", "refresh_account", "login",
+                                     "login_status", "import_account", "remove_account"})
 
 
 class FakeResponses:

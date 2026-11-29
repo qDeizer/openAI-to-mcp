@@ -1,4 +1,4 @@
-"""Metinden sese (speak) ve sesten metne (listen) — `wss://api.openai.com/v1/realtime`.
+"""Metinden sese (speak) ve sesten metne (listen) — GA Realtime WebSocket üzerinden.
 
 WebRTC yolu (`wham/realtime/calls`) da yetki geçiyor ama ICE sunucuları her
 ağdan erişilebilir değil; bu yüzden taşıma WebSocket.
@@ -6,23 +6,21 @@ ağdan erişilebilir değil; bu yüzden taşıma WebSocket.
 from __future__ import annotations
 
 import base64
-import io
 import json
 import time
-import wave
 from pathlib import Path
 
-from openmcp.auth import AuthService
-from openmcp.codex.attestation import AttestationStrategy
-from openmcp.errors import InvalidInput, TransportUnavailable, UpstreamError
-from openmcp.transport.identity import CLI
+from openmcp.audio.codec import pcm_to_wav
+from openmcp.errors import InvalidInput, UpstreamError
+from openmcp.realtime.upstream import RealtimeUpstream
 
-REALTIME_URL = "wss://api.openai.com/v1/realtime"
 MODEL = "gpt-realtime"
 TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
+TRANSCRIBE_MODELS = ("gpt-4o-mini-transcribe", "gpt-4o-transcribe", "whisper-1")
 SAMPLE_RATE = 24000
 VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
 DEFAULT_VOICE = "marin"
+VOICE_ALIASES = {"nova": "coral", "onyx": "ash", "fable": "ballad"}
 
 # Yönerge olmadan model metni konuşma diline çevirip yorum katabiliyor (ölçüldü).
 _READER_SESSION = ("Sen bir seslendirme motorusun. Sohbet etmez, soru sormaz, ekleme "
@@ -32,53 +30,11 @@ _READER_RESPONSE = ("Yalnızca verilen metni kelimesi kelimesine seslendir. Sohb
 _CHUNK = 4800
 
 
-def pcm_to_wav(pcm: bytes, rate: int = SAMPLE_RATE) -> bytes:
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(pcm)
-    return buf.getvalue()
-
-
-def wav_to_pcm(data: bytes) -> tuple[bytes, int]:
-    """WAV → (mono PCM16, örnekleme hızı)."""
-    try:
-        with wave.open(io.BytesIO(data), "rb") as w:
-            if w.getsampwidth() != 2 or w.getnchannels() != 1:
-                raise InvalidInput("Ses 16 bit mono WAV olmalı")
-            return w.readframes(w.getnframes()), w.getframerate()
-    except wave.Error as exc:
-        raise InvalidInput(f"WAV okunamadı: {exc}") from None
-
-
 class _Session:
-    """Tek realtime WebSocket bağlantısı."""
+    """Tek realtime WebSocket bağlantısı (kısa ömürlü: bir seslendirme ya da transkript)."""
 
-    def __init__(self, auth: AuthService, account: str | None,
-                 app_session_id: str | None = None):
-        try:
-            from websockets.sync.client import connect
-        except ImportError:
-            raise TransportUnavailable("realtime için `pip install websockets` gerekli") from None
-        creds = auth.credentials(account)
-        headers = creds.auth_headers() + [("originator", CLI.originator),
-                                          ("user-agent", CLI.user_agent)]
-        # Gerçek istemci realtime sideband WebSocket'lerinde de `x-oai-attestation` taşır
-        # (kayıt: api.openai.com/v1/live/<id> ilk 10/10 örnekte başlık var).
-        if creds.is_chatgpt:
-            value = AttestationStrategy(
-                app_session_id=app_session_id or "unknown-session").header(chatgpt_auth=True)
-            if value:
-                headers.append(("x-oai-attestation", value))
-        if creds.cookies:
-            headers.append(("cookie", creds.cookie_header()))
-        try:
-            self._ws = connect(f"{REALTIME_URL}?model={MODEL}", additional_headers=headers,
-                               user_agent_header=None, open_timeout=30, max_size=None)
-        except Exception as exc:  # websockets farklı türlerde handshake hatası fırlatır
-            raise UpstreamError(f"realtime bağlanamadı: {exc}") from None
+    def __init__(self, upstream: RealtimeUpstream, account: str | None):
+        self._ws = upstream.connect(f"model={MODEL}", account)
         self.receive(30)  # session.created
 
     def send(self, event: dict) -> None:
@@ -100,23 +56,35 @@ class _Session:
         self._ws.close()
 
 
+def resolve_voice(voice: str | None) -> str:
+    """OpenAI TTS ses adlarını realtime seslerine eşler (tts-1'deki nova/onyx/fable dahil)."""
+    name = (voice or DEFAULT_VOICE).strip().lower()
+    name = VOICE_ALIASES.get(name, name)
+    if name not in VOICES:
+        raise InvalidInput(f"Geçersiz ses: {voice} ({', '.join(VOICES)})")
+    return name
+
+
 class RealtimeAudio:
-    def __init__(self, auth: AuthService, app_session_id: str | None = None):
-        self._auth = auth
-        self._app_session_id = app_session_id
+    def __init__(self, upstream: RealtimeUpstream):
+        self._up = upstream
 
     def speak(self, text: str, *, voice: str = DEFAULT_VOICE, account: str | None = None,
-              instructions: str | None = None, timeout: float = 180) -> dict:
-        """Metni 24 kHz mono WAV'a çevirir. Dönen sözlükte `wav` baytları da vardır."""
-        if not text.strip():
+              instructions: str | None = None, speed: float | None = None,
+              timeout: float = 180) -> dict:
+        """Metni 24 kHz mono PCM16'ya çevirir. Dönen sözlükte `pcm` ve `wav` baytları vardır.
+        `instructions` üslup/ton (ör. "neşeli, hızlı"); okunan metin değişmez."""
+        if not text or not text.strip():
             raise InvalidInput("`text` boş olamaz")
-        if voice not in VOICES:
-            raise InvalidInput(f"Geçersiz ses: {voice} ({', '.join(VOICES)})")
-        with _Session(self._auth, account, self._app_session_id) as rt:
+        voice = resolve_voice(voice)
+        output: dict = {"voice": voice, "format": {"type": "audio/pcm", "rate": SAMPLE_RATE}}
+        if speed:
+            output["speed"] = max(0.25, min(1.5, float(speed)))
+        session = _READER_SESSION + (f" Üslup: {instructions}" if instructions else "")
+        with _Session(self._up, account) as rt:
             rt.send({"type": "session.update", "session": {
-                "type": "realtime", "instructions": instructions or _READER_SESSION,
-                "audio": {"output": {"voice": voice,
-                                     "format": {"type": "audio/pcm", "rate": SAMPLE_RATE}}}}})
+                "type": "realtime", "output_modalities": ["audio"], "instructions": session,
+                "audio": {"output": output}}})
             rt.send({"type": "conversation.item.create", "item": {
                 "type": "message", "role": "user", "content": [{
                     "type": "input_text",
@@ -128,18 +96,23 @@ class RealtimeAudio:
         transcript = "".join(part.get("transcript") or ""
                              for item in response.get("output") or []
                              for part in item.get("content") or [])
-        return {"wav": pcm_to_wav(bytes(pcm)), "audio_bytes": len(pcm),
+        return {"pcm": bytes(pcm), "wav": pcm_to_wav(bytes(pcm)), "audio_bytes": len(pcm),
                 "seconds": round(len(pcm) / (2 * SAMPLE_RATE), 2),
                 "transcript": transcript.strip(), "usage": response.get("usage") or {},
                 "voice": voice}
 
     def listen(self, audio: bytes, *, rate: int = SAMPLE_RATE, account: str | None = None,
-               language: str | None = None, timeout: float = 60) -> dict:
-        """PCM16 mono sesi yazıya çevirir. WAV için önce `wav_to_pcm` kullan."""
+               language: str | None = None, prompt: str | None = None,
+               model: str | None = None, timeout: float = 120) -> dict:
+        """PCM16 mono sesi yazıya çevirir. Başka biçimler için önce `audio.codec.to_pcm`."""
         if not audio:
             raise InvalidInput("Ses verisi boş")
-        transcription = {"model": TRANSCRIBE_MODEL, **({"language": language} if language else {})}
-        with _Session(self._auth, account, self._app_session_id) as rt:
+        transcription = {"model": model if model in TRANSCRIBE_MODELS else TRANSCRIBE_MODEL}
+        if language:
+            transcription["language"] = language
+        if prompt:
+            transcription["prompt"] = prompt
+        with _Session(self._up, account) as rt:
             rt.send({"type": "session.update", "session": {
                 "type": "realtime", "instructions": "Duyduğunu olduğu gibi yaz.",
                 "audio": {"input": {"format": {"type": "audio/pcm", "rate": rate},
@@ -153,7 +126,8 @@ class RealtimeAudio:
                 event = rt.receive(max(0.1, deadline - time.monotonic()))
                 if event.get("type") == "conversation.item.input_audio_transcription.completed":
                     return {"text": event.get("transcript", ""), "usage": event.get("usage") or {},
-                            "seconds": round(len(audio) / (2 * rate), 2)}
+                            "seconds": round(len(audio) / (2 * rate), 2),
+                            "language": language, "model": transcription["model"]}
         raise UpstreamError("transkript zaman aşımına uğradı")
 
     @staticmethod
