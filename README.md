@@ -1,8 +1,18 @@
-# openMCP
+# OpenAI-to-MCP (`openmcp`)
 
-`imgcli` projesinin SOLID ve clean code ile baştan yazılmış hali. ChatGPT/Codex
-hesabının yeteneklerini (sohbet, web araştırması, Codex ajanı, görsel/GIF, ses,
-realtime sesli oturum) tek pakette dört arayüzle sunar:
+ChatGPT/Codex yeteneklerini **MCP sunucusu + OpenAI/Anthropic uyumlu proxy +
+web arayüzü + CLI** olarak sunan bir köprü. Sohbet, web araştırması, Codex ajanı,
+görsel/GIF, ses ve realtime sesli oturumu tek pakette toplar; gerçek masaüstü
+istemcisinin kimlik (attestation, cihaz kimliği) ve telemetri imzasını birebir
+yeniden üretir — böylece klasik `/backend-api/conversation` ucu da "Unusual
+activity" duvarına takılmadan çalışır.
+
+| Arayüz | Komut | Ne |
+| --- | --- | --- |
+| MCP sunucusu | `python -m openmcp mcp` | stdio JSON-RPC, 21 araç |
+| Web arayüzü | `python -m openmcp web` | `http://127.0.0.1:8770` galeri, `/voice` sesli oturum |
+| Proxy | `python -m openmcp proxy` | `http://127.0.0.1:8788/v1` OpenAI + Anthropic uyumlu |
+| CLI | `python -m openmcp <komut>` | image, chat, research, speak, listen, agent, usage, models, accounts |
 
 | Arayüz | Komut | Ne |
 | --- | --- | --- |
@@ -130,3 +140,14 @@ görsel servisi, iş kuyruğu, MCP protokolü, proxy rotaları.
   %96–99 önbellek isabeti; geçmiş uyuşmazsa ya da bağlantı düşerse tam istekle yeni bağlantı.
 - `prompt_cache_key` = `session-id` = konuşma kimliği (UUIDv7), kayıttaki gibi.
 - `output_format: "gif"` hesap yetkisi istiyor; GIF bu yüzden yerelde kodlanır.
+
+## Kapsam ve sorumluluk
+
+Bu proje, kendi ChatGPT/Codex hesabınızla kullanmak üzere bir köprüdür; bireysel
+kullanım içindir. OpenAI Hizmet Şartları'nı ve ilgili sağlayıcı politikalarını
+okuyup bunlara uymak kullanıcının sorumluluğundadır. Kod "olduğu gibi" sunulur
+(ayrıca bir garanti verilmez).
+
+## Lisans
+
+MIT (bkz. [LICENSE](LICENSE)).

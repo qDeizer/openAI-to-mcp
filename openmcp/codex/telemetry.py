@@ -20,6 +20,7 @@ istek düşmüyor — burada da en iyi çaba ile gönderilir, hata yutulur.
 from __future__ import annotations
 
 import json
+import os
 import platform
 import time
 import uuid
@@ -38,8 +39,10 @@ CES_INTAKE_URL = ("https://chat.openai.com/ces/v1/telemetry/intake"
                   "%26dd-request-id%3D{request_id}")
 OTLP_URL = "https://ab.chatgpt.com/otlp/v1/metrics"
 
-# Kayıttan ve `codex-rs/otel/src/config.rs`'ten birebir.
-STATSIG_API_KEY = "client-MkRuleRQBd6qakfnDYqJVR9JuXcY57Ljly3vi5JVUIO"
+# Codex'in **herkese açık** istemci anahtarı (openai/codex `codex-rs/otel/src/config.rs`
+# içinde gömülü; gizli anahtar değil). Yine de ortam değişkeniyle ezilebilir.
+STATSIG_API_KEY = os.environ.get(
+    "OPENMCP_STATSIG_KEY", "client-MkRuleRQBd6qakfnDYqJVR9JuXcY57Ljly3vi5JVUIO")
 OTEL_USER_AGENT = "OTel-OTLP-Exporter-Rust/0.31.0"
 
 
