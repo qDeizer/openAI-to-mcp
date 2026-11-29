@@ -17,3 +17,4 @@ include = ["openmcp*"]
 
 [tool.setuptools.package-data]
 "openmcp.web" = ["static/*.html"]
+"openmcp.codex" = ["sentinel_assets/*.js"]

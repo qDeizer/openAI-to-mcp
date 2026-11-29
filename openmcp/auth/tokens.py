@@ -73,12 +73,22 @@ class Credentials:
     access_token: str
     account_id: str | None = None
     cookies: dict[str, str] = field(default_factory=dict)
+    # ChatGPT (OAuth plan) kimliği mi, yoksa ham API anahtarı mı? Attestation başlığı
+    # yalnız ChatGPT kimliğinde eklenir (Codex `auth.is_chatgpt_auth` karşılığı).
+    is_chatgpt: bool = True
+    # Cihaz kimliği: `oai-did` (başlık + çerez). Boşsa gönderilmez.
+    oai_did: str | None = None
 
     def auth_headers(self) -> list[tuple[str, str]]:
         headers = [("authorization", f"Bearer {self.access_token}")]
         if self.account_id:
             headers.append(("chatgpt-account-id", self.account_id))
+        if self.oai_did:
+            headers.append(("oai-did", self.oai_did))
         return headers
 
     def cookie_header(self) -> str:
-        return "; ".join(f"{k}={v}" for k, v in self.cookies.items())
+        cookies = dict(self.cookies)
+        if self.oai_did:
+            cookies.setdefault("oai-did", self.oai_did)
+        return "; ".join(f"{k}={v}" for k, v in cookies.items())

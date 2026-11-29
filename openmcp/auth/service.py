@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import TYPE_CHECKING
 
 from openmcp.auth.oauth import OAuthClient
 from openmcp.auth.store import AccountStore
 from openmcp.auth.tokens import Credentials
 from openmcp.errors import AuthError
 from openmcp.util import jwt
+
+if TYPE_CHECKING:
+    from openmcp.auth.device import DeviceStore
 
 REFRESH_MARGIN = 300
 COOKIE_MARGIN = 120
@@ -23,10 +27,20 @@ def cookies_fresh(cookies: dict[str, str]) -> bool:
 
 
 class AuthService:
-    def __init__(self, store: AccountStore, oauth: OAuthClient | None = None):
+    def __init__(self, store: AccountStore, oauth: OAuthClient | None = None,
+                 device: "DeviceStore | None" = None):
         self.store = store
         self._oauth = oauth or OAuthClient()
+        self._device = device
         self._refresh_lock = threading.Lock()
+
+    def _device_did(self) -> str | None:
+        if self._device is None:
+            return None
+        try:
+            return self._device.load().oai_did
+        except (OSError, ValueError):
+            return None
 
     # ------------------------------------------------------------------ kimlik
     def credentials(self, account: str | None = None, *, force: bool = False) -> Credentials:
@@ -49,7 +63,8 @@ class AuthService:
         if not cookies_fresh(cookies):
             cookies = self.renew_cookies(account_id) or cookies
         return Credentials(access_token=tokens.access_token or "",
-                           account_id=tokens.account_id, cookies=cookies)
+                           account_id=tokens.account_id, cookies=cookies,
+                           oai_did=self._device_did())
 
     def refresh(self, account: str | None = None, *, force: bool = False) -> dict:
         """refresh_token ile yeniler. Zorlanmadıkça sunucunun `earliest_refresh_at` sınırına uyar."""
@@ -83,7 +98,18 @@ class AuthService:
             return {}
         cookies = {**old, **received}
         self.store.save_cookies(account_id, cookies)
+        self._remember_device_cookies(cookies)
         return cookies
+
+    def _remember_device_cookies(self, cookies: dict[str, str]) -> None:
+        """Gerçek `Set-Cookie` değerlerini cihaz kimliğine işle (oai-did çerezi dahil)."""
+        if self._device is None:
+            return
+        try:
+            identity = self._device.load()
+            self._device.save(identity.with_cookies(cookies))
+        except (OSError, ValueError):
+            pass
 
     # ------------------------------------------------------------------ görünüm
     def public_accounts(self) -> list[dict]:

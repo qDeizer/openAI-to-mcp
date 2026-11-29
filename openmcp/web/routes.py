@@ -162,6 +162,7 @@ def build_router(c: Container) -> Router:
 
 def main(host: str = "127.0.0.1", port: int = 8770) -> None:
     container = Container()
+    container.telemetry.startup()
     threading.Thread(target=container.gallery.prefetch_thumbnails, daemon=True).start()
     try:
         serve(build_router(container), host, port,

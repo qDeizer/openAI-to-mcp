@@ -17,9 +17,10 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from openmcp.auth import AuthService, Credentials
+from openmcp.codex.attestation import AttestationStrategy
 from openmcp.codex.environment import CodexEnvironment, SessionIds
 from openmcp.codex.events import (TERMINAL_EVENTS, Completed, EventParser, StreamEvent, TextDelta,
                                   ToolCall, ToolCallReady)
@@ -27,6 +28,9 @@ from openmcp.errors import InvalidInput, TransportUnavailable, UpstreamError
 from openmcp.transport import http
 from openmcp.transport.identity import CLI, CODEX_VERSION, DESKTOP, RESPONSES_WS_BETA
 from openmcp.util.ids import uuid7
+
+if TYPE_CHECKING:
+    from openmcp.codex.tracker import TelemetryTracker
 
 HTTP_URL = "https://chatgpt.com/backend-api/codex/responses"
 WS_URL = "wss://chatgpt.com/backend-api/codex/responses"
@@ -56,14 +60,34 @@ class ChatResult:
 class Transport(Protocol):
     name: str
 
+    attestation: "AttestationStrategy | None"
+
     def events(self, request: dict, creds: Credentials, session_id: str,
                timeout: float) -> Iterator[dict]: ...
+
+
+def _attestation_header(transport, creds: Credentials) -> tuple[str, str] | None:
+    """`x-oai-attestation` başlığını üretir; her sohbet isteğine eklenir.
+
+    Rust çekirdeği bu başlığı yalnız ChatGPT (OAuth plan) kimliğinde üretir
+    (`ModelProvider::supports_attestation`); ham API anahtarında hiç eklenmez.
+    Değer, kapı açıkken native DeviceCheck'in bulunmadığı platformlarda gerçek
+    istemci gibi `error_code` zarfına düşer — biçimsel olarak geçerli kalır.
+    """
+    strategy = getattr(transport, "attestation", None)
+    if strategy is None or not creds.is_chatgpt:
+        return None
+    value = strategy.header(chatgpt_auth=True)
+    return ("x-oai-attestation", value) if value else None
 
 
 # ---------------------------------------------------------------------- taşımalar
 
 class SseTransport:
     name = "sse"
+
+    def __init__(self, attestation: "AttestationStrategy | None" = None):
+        self.attestation = attestation
 
     def events(self, request: dict, creds: Credentials, session_id: str,
                timeout: float) -> Iterator[dict]:
@@ -74,6 +98,9 @@ class SseTransport:
             ("user-agent", CLI.user_agent),
             ("version", CODEX_VERSION),
         ]
+        attestation = _attestation_header(self, creds)
+        if attestation:
+            headers.append(attestation)
         if creds.cookies:
             headers.append(("cookie", creds.cookie_header()))
         body = json.dumps({**request, "stream": True}, ensure_ascii=False).encode("utf-8")
@@ -143,10 +170,12 @@ class WebSocketTransport:
     IDLE_SECONDS = 240
     MAX_LIVE = 64
 
-    def __init__(self, env: CodexEnvironment, *, prewarm: bool = True, reuse: bool = True):
+    def __init__(self, env: CodexEnvironment, *, prewarm: bool = True, reuse: bool = True,
+                 attestation: "AttestationStrategy | None" = None):
         self._env = env
         self.prewarm = prewarm
         self.reuse = reuse
+        self.attestation = attestation
         self._live: dict[str, _LiveConversation] = {}
         self._live_lock = threading.Lock()
 
@@ -302,7 +331,7 @@ class WebSocketTransport:
         if creds.account_id:
             headers.append(("chatgpt-account-id", creds.account_id))
         metadata = self._turn_metadata(session_id, model, effort, turn_id="" if prewarm else uuid7())
-        return headers + [
+        final = headers + [
             ("authorization", f"Bearer {creds.access_token}"),
             ("user-agent", DESKTOP.user_agent),
             ("originator", DESKTOP.originator),
@@ -314,8 +343,12 @@ class WebSocketTransport:
             ("x-codex-window-id", f"{session_id}:0"),
             ("x-codex-turn-metadata", json.dumps(metadata, separators=(",", ":"))),
             ("x-codex-routing-hint", f"model={model}"),
-            ("openai-beta", RESPONSES_WS_BETA),
         ]
+        attestation = _attestation_header(self, creds)
+        if attestation:
+            final.append(attestation)
+        final.append(("openai-beta", RESPONSES_WS_BETA))
+        return final
 
     def _turn_metadata(self, sid: str, model: str, effort: str, *, turn_id: str) -> dict:
         """Kayıttaki alan sırası. Ön ısıtmada turn_id boş; gerçek turda
@@ -379,12 +412,18 @@ def _model_effort(request: dict) -> tuple[str, str]:
 # ---------------------------------------------------------------------- istemci
 
 class ResponsesClient:
-    def __init__(self, auth: AuthService, env: CodexEnvironment, session_ids: SessionIds):
+    def __init__(self, auth: AuthService, env: CodexEnvironment, session_ids: SessionIds,
+                 telemetry: "TelemetryTracker | None" = None):
         self._auth = auth
         self._session_ids = session_ids
+        self._telemetry = telemetry
         self._conversations: OrderedDict[str, str] = OrderedDict()
         self._lock = threading.Lock()
-        self._transports: dict[str, Transport] = {"ws": WebSocketTransport(env), "sse": SseTransport()}
+        attestation = AttestationStrategy(app_session_id=env.app_session_id())
+        self._transports: dict[str, Transport] = {
+            "ws": WebSocketTransport(env, attestation=attestation),
+            "sse": SseTransport(attestation=attestation),
+        }
 
     def stream(self, request: dict, *, account: str | None = None, transport: str = "auto",
                timeout: float = 300) -> Iterator[StreamEvent]:
@@ -431,17 +470,47 @@ class ResponsesClient:
         request = self._normalize(request)
         session_id = self._conversation_id(request, account)
         request.setdefault("prompt_cache_key", session_id)   # kayıttaki gibi: anahtar = oturum
-        for index, name in enumerate(order):
-            started = False
-            try:
-                for event in self._with_auth_retry(self._transports[name], request, account,
-                                                   session_id, timeout):
-                    started = True
-                    yield name, event
-                return
-            except TransportUnavailable:
-                if started or index == len(order) - 1:
-                    raise
+        model, effort = _model_effort(request)
+        turn_id = uuid7()
+        started_ms = int(time.time() * 1000)
+        if self._telemetry:
+            self._telemetry.thread_open(session_id, model)
+        completed = False
+        try:
+            for index, name in enumerate(order):
+                started = False
+                try:
+                    for event in self._with_auth_retry(self._transports[name], request, account,
+                                                       session_id, timeout):
+                        started = True
+                        if event.get("type") == "response.completed":
+                            completed = True
+                            self._emit_turn(session_id, turn_id, model, effort,
+                                            event.get("response") or {}, started_ms)
+                        yield name, event
+                    return
+                except TransportUnavailable:
+                    if started or index == len(order) - 1:
+                        raise
+        finally:
+            if self._telemetry and not completed:
+                self._emit_turn(session_id, turn_id, model, effort, {}, started_ms,
+                                status="interrupted")
+
+    def _emit_turn(self, thread_id: str, turn_id: str, model: str, effort: str | None,
+                   response: dict, started_ms: int, status: str = "completed") -> None:
+        if self._telemetry is None:
+            return
+        usage = response.get("usage") or {}
+        completed_ms = int(time.time() * 1000)
+        tool_count = sum(1 for item in response.get("output") or []
+                         if item.get("type") in ("function_call", "custom_tool_call",
+                                                 "web_search_call", "image_generation_call"))
+        self._telemetry.turn_finished(
+            thread_id=thread_id, turn_id=turn_id, model=model, usage=usage,
+            duration_ms=completed_ms - started_ms, started_at=started_ms // 1000,
+            completed_at=completed_ms // 1000, tool_count=tool_count, status=status,
+            reasoning_effort=effort)
 
     def _with_auth_retry(self, transport: Transport, request: dict, account: str | None,
                          session_id: str, timeout: float) -> Iterator[dict]:

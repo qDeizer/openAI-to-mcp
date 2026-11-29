@@ -104,5 +104,6 @@ def _response_object(model: str, events) -> dict:
 def main(host: str = "127.0.0.1", port: int = 8788) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     container = Container()
+    container.telemetry.startup()
     serve(build_router(container), host, port, cors=True,
           banner=f"openMCP proxy: http://{host}:{port}/v1  (Anthropic: http://{host}:{port})")

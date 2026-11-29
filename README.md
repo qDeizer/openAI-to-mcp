@@ -49,6 +49,41 @@ Gerçek akış (token token), araç çağrısı ↔ araç sonucu döngüsü, gö
 de iletilir. Anthropic `web_search` sunucu aracı Codex `web_search`'üne çevrilir.
 API anahtarı doğrulanmaz; bu yüzden yalnızca `127.0.0.1`'de dinler.
 
+## İstemci paritesi: kimlik ve telemetri
+
+Gerçek Codex masaüstü istemcisinin uçlara bıraktığı iz, çıkış isteklerinde de
+birebir yeniden üretilir. **Cihaz kimliği** ([`auth/device.py`](openmcp/auth/device.py)):
+`installation_id` + `oai-did` + çerezler + `chatgpt-account-id` makine üretilebilir
+(tohum → deterministik UUID); `OPENMCP_DEVICE_SEED` aynı tohumu tekrar verir.
+`oai-did` her kimlikli başlıkta ve çerezde taşınır. **Klasik sohbet ucu**
+(`/backend-api/conversation`) artık çalışıyor: "Unusual activity" duvarı
+**aşıldı**. Çözüm ([`codex/browser_solver.py`](openmcp/codex/browser_solver.py)):
+uygulamanın birebir sentinel modülü (turnstile `dx` VM'i) **headless Edge/Chrome**
+(CDP) içinde çalıştırılıp 3 sentinel başlığı üretilir; `Authorization: Bearer`
+ile persona `chatgpt-paid` olur ve 403 kaybolur. Gövde **minimal** tutulur
+(`action, messages, parent_message_id, model`; `conversation_mode` → 403,
+`client_contextual_info` → 500). Tarayıcı yoksa Codex ucuna düşülür.
+**Sentinel/webview** ([`codex/webview.py`](openmcp/codex/webview.py)): 60 sn'de
+bir `sentinel/heartbeat` + `chat-requirements/prepare` akışı. Aşağıdakiler de eklenir:
+
+- **`x-oai-attestation`** ([`codex/attestation.py`](openmcp/codex/attestation.py)):
+  `{"v":1,"s":0,"t":"v1."+base64url(CBOR)}` zarfı; her sohbet isteğine **ve**
+  realtime sideband WebSocket el sıkışmasına (`audio/realtime.py`) eklenir
+  (yalnız ChatGPT/OAuth kimliğinde, API anahtarında değil). Kabuk, native
+  DeviceCheck'in bulunmadığı platformlarda gerçek istemci gibi `error_code`
+  dalına düşer.
+- **Telemetri** ([`codex/telemetry.py`](openmcp/codex/telemetry.py),
+  [`codex/tracker.py`](openmcp/codex/tracker.py)): kayıttaki üç akış da
+  gönderilir — `codex/analytics-events/events` (turn/thread olayları),
+  `ces/v1/telemetry/intake` (NDJSON debug log), `ab.chatgpt.com/otlp/v1/metrics`
+  (OTLP/JSON, `statsig-api-key`, gerçek metric adları `codex.turn.*` /
+  `codex.websocket.*`). Her tur tamamlandığında tek noktadan
+  (`ResponsesClient._raw`) tetiklenir; en iyi çaba, sohbeti etkilemez.
+- **Sistematik deney** ([`codex/probe.py`](openmcp/codex/probe.py),
+  `openmcp probe --drop <başlık>`): tek bir başlığı/zamanlamayı değiştirip
+  sonucu (`200` / `403 Unusual activity`) `probe_results.jsonl`'e kaydeder;
+  "hangi başlık işaretletiyor / dakikada kaç istek" sorularını kontrollü yanıtlar.
+
 ## Mimari
 
 ```

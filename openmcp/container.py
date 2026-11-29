@@ -6,14 +6,16 @@ hiçbir modül başka bir modülün nesnesini kendisi kurmaz.
 from __future__ import annotations
 
 from functools import cached_property
+from typing import TYPE_CHECKING
 
 from openmcp.audio.realtime import RealtimeAudio
-from openmcp.auth import AccountStore, AuthService, LoginManager
+from openmcp.auth import AccountStore, AuthService, DeviceStore, LoginManager
 from openmcp.codex.chat import ChatService
 from openmcp.codex.cli import AppServer, CodexAgent
 from openmcp.codex.environment import CodexEnvironment, SessionIds
 from openmcp.codex.models import ModelCatalog
 from openmcp.codex.responses import ResponsesClient
+from openmcp.codex.tracker import TelemetryTracker
 from openmcp.codex.usage import UsageService
 from openmcp.config import Settings
 from openmcp.images.client import ImageClient
@@ -21,6 +23,9 @@ from openmcp.images.gallery import Gallery
 from openmcp.images.service import ImageService
 from openmcp.voice.broker import VoiceBroker
 from openmcp.voice.delegation import DelegationRunner
+
+if TYPE_CHECKING:
+    from openmcp.codex.webview import WebviewChat, WebviewClient
 
 
 class Container:
@@ -30,9 +35,15 @@ class Container:
 
     # ------------------------------------------------------------------ kimlik
     @cached_property
+    def device(self) -> DeviceStore:
+        s = self.settings
+        return DeviceStore.from_env(s.data_dir, installation_id_file=s.installation_id_file)
+
+    @cached_property
     def auth(self) -> AuthService:
         s = self.settings
-        return AuthService(AccountStore(s.account_store, s.codex_auth, s.codex_cookies))
+        return AuthService(AccountStore(s.account_store, s.codex_auth, s.codex_cookies),
+                           device=self.device)
 
     @cached_property
     def login(self) -> LoginManager:
@@ -44,8 +55,37 @@ class Container:
         return CodexEnvironment(self.settings)
 
     @cached_property
+    def webview(self) -> "WebviewClient":
+        from openmcp.codex.webview import WebviewClient
+        return WebviewClient(self.device.load())
+
+    @cached_property
+    def webview_chat(self) -> "WebviewChat":
+        from openmcp.codex.webview import WebviewChat
+
+        def fallback(prompt: str, *, model: str, account, system):
+            result = self.chat.chat(prompt, model=model if model != "auto" else "gpt-6.2-sol",
+                                    account=account, system=system)
+            return {"status": 200, "ok": True, "text": result.get("text", ""),
+                    "model": result.get("model"), "usage": result.get("usage")}
+
+        return WebviewChat(self.auth, self.webview, fallback=fallback)
+
+    @cached_property
+    def probe(self) -> "object":
+        from openmcp.codex.probe import Probe
+        return Probe(self.auth, self.webview,
+                     results_path=self.settings.data_dir / "probe_results.jsonl")
+
+    @cached_property
+    def telemetry(self) -> TelemetryTracker:
+        return TelemetryTracker(self.auth, self.environment.app_session_id(),
+                                webview=self.webview)
+
+    @cached_property
     def responses(self) -> ResponsesClient:
-        return ResponsesClient(self.auth, self.environment, SessionIds(self.settings.session_ids))
+        return ResponsesClient(self.auth, self.environment,
+                               SessionIds(self.settings.session_ids), telemetry=self.telemetry)
 
     @cached_property
     def chat(self) -> ChatService:
@@ -75,7 +115,7 @@ class Container:
 
     @cached_property
     def audio(self) -> RealtimeAudio:
-        return RealtimeAudio(self.auth)
+        return RealtimeAudio(self.auth, self.environment.app_session_id())
 
     # ------------------------------------------------------------------ sesli oturum
     @cached_property

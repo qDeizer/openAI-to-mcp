@@ -14,6 +14,7 @@ class CodexEnvironment:
     def __init__(self, settings: Settings):
         self._settings = settings
         self._installation_id: str | None = None
+        self._app_session_id = str(uuid.uuid4())   # attestation `f.appSessionId`; süreç açılışında bir kez
 
     def config(self) -> dict:
         """`~/.codex/config.toml` (model, model_reasoning_effort, sandbox_mode…); yoksa boş."""
@@ -32,6 +33,10 @@ class CodexEnvironment:
                 value = ""
             self._installation_id = value or str(uuid.uuid4())
         return self._installation_id
+
+    def app_session_id(self) -> str:
+        """Masaüstü istemcisinin `a6.P` karşılığı: süreç boyunca sabit uygulama oturumu."""
+        return self._app_session_id
 
 
 class SessionIds:

@@ -13,6 +13,7 @@ import wave
 from pathlib import Path
 
 from openmcp.auth import AuthService
+from openmcp.codex.attestation import AttestationStrategy
 from openmcp.errors import InvalidInput, TransportUnavailable, UpstreamError
 from openmcp.transport.identity import CLI
 
@@ -55,7 +56,8 @@ def wav_to_pcm(data: bytes) -> tuple[bytes, int]:
 class _Session:
     """Tek realtime WebSocket bağlantısı."""
 
-    def __init__(self, auth: AuthService, account: str | None):
+    def __init__(self, auth: AuthService, account: str | None,
+                 app_session_id: str | None = None):
         try:
             from websockets.sync.client import connect
         except ImportError:
@@ -63,6 +65,13 @@ class _Session:
         creds = auth.credentials(account)
         headers = creds.auth_headers() + [("originator", CLI.originator),
                                           ("user-agent", CLI.user_agent)]
+        # Gerçek istemci realtime sideband WebSocket'lerinde de `x-oai-attestation` taşır
+        # (kayıt: api.openai.com/v1/live/<id> ilk 10/10 örnekte başlık var).
+        if creds.is_chatgpt:
+            value = AttestationStrategy(
+                app_session_id=app_session_id or "unknown-session").header(chatgpt_auth=True)
+            if value:
+                headers.append(("x-oai-attestation", value))
         if creds.cookies:
             headers.append(("cookie", creds.cookie_header()))
         try:
@@ -92,8 +101,9 @@ class _Session:
 
 
 class RealtimeAudio:
-    def __init__(self, auth: AuthService):
+    def __init__(self, auth: AuthService, app_session_id: str | None = None):
         self._auth = auth
+        self._app_session_id = app_session_id
 
     def speak(self, text: str, *, voice: str = DEFAULT_VOICE, account: str | None = None,
               instructions: str | None = None, timeout: float = 180) -> dict:
@@ -102,7 +112,7 @@ class RealtimeAudio:
             raise InvalidInput("`text` boş olamaz")
         if voice not in VOICES:
             raise InvalidInput(f"Geçersiz ses: {voice} ({', '.join(VOICES)})")
-        with _Session(self._auth, account) as rt:
+        with _Session(self._auth, account, self._app_session_id) as rt:
             rt.send({"type": "session.update", "session": {
                 "type": "realtime", "instructions": instructions or _READER_SESSION,
                 "audio": {"output": {"voice": voice,
@@ -129,7 +139,7 @@ class RealtimeAudio:
         if not audio:
             raise InvalidInput("Ses verisi boş")
         transcription = {"model": TRANSCRIBE_MODEL, **({"language": language} if language else {})}
-        with _Session(self._auth, account) as rt:
+        with _Session(self._auth, account, self._app_session_id) as rt:
             rt.send({"type": "session.update", "session": {
                 "type": "realtime", "instructions": "Duyduğunu olduğu gibi yaz.",
                 "audio": {"input": {"format": {"type": "audio/pcm", "rate": rate},

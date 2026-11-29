@@ -22,6 +22,7 @@ def build(container: Container) -> McpServer:
 
 def main() -> None:
     container = Container(allow_local_paths=True)
+    container.telemetry.startup()
     server = build(container)
     log(f"openmcp {__version__} hazır")
     try:

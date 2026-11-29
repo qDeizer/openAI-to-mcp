@@ -73,6 +73,25 @@ def cmd_chat(args) -> None:
         _print_json({k: result[k] for k in ("usage", "transport", "model")})
 
 
+def cmd_conversation(args) -> None:
+    result = _container().webview_chat.ask(
+        args.prompt, model=args.model, system=args.system, language=args.language)
+    print(result.get("text") or json.dumps(result, ensure_ascii=False, indent=1))
+    if result.get("status") != 200:
+        raise SystemExit(f"HTTP {result.get('status')}")
+
+
+def cmd_probe(args) -> None:
+    c = _container()
+    from openmcp.codex.probe import Variant, summarize
+    names = [n.strip() for n in args.drop.split(",") if n.strip()] if args.drop else []
+    results = c.probe.ablate_headers(lambda: [], names) if names else \
+        [c.probe.run(Variant("baseline"))]
+    for r in results:
+        print(r.to_dict())
+    print("özet:", summarize(c.settings.data_dir / "probe_results.jsonl"))
+
+
 def cmd_research(args) -> None:
     result = _container().chat.research(args.query, depth=args.depth, model=args.model,
                                         on_delta=None if args.json else
@@ -183,6 +202,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--transport", default="auto", choices=["auto", "ws", "sse"])
     s.add_argument("-v", "--verbose", action="store_true")
     s.set_defaults(fn=cmd_chat)
+
+    s = sub.add_parser("conversation", help="klasik webview sohbet (sentinel'li)")
+    s.add_argument("prompt")
+    s.add_argument("-m", "--model", default="auto")
+    s.add_argument("-s", "--system")
+    s.add_argument("--language", default="tr-TR")
+    s.set_defaults(fn=cmd_conversation)
+
+    s = sub.add_parser("probe", help="sistematik başlık/zamanlama deneyi")
+    s.add_argument("--drop", help="virgülle ayrılmış çıkarılacak başlık adları")
+    s.set_defaults(fn=cmd_probe)
 
     s = sub.add_parser("research", help="web araştırması")
     s.add_argument("query")
