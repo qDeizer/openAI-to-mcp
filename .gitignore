@@ -1,0 +1,17 @@
+# Veri klasörü: hesap token'ları, çerezler, oturum kimlikleri, galeri — asla commit edilmez
+data/
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# Editör / işletim sistemi
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

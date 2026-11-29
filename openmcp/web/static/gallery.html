@@ -1,0 +1,2065 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>imgcli — görsel stüdyosu</title>
+<style>
+  :root {
+    --bg: #08090c;
+    --bg-2: #0b0d11;
+    --panel: #101217;
+    --panel-2: #15181f;
+    --panel-3: #1a1e26;
+    --line: rgba(255, 255, 255, .07);
+    --line-2: rgba(255, 255, 255, .12);
+    --text: #f0f2f6;
+    --text-2: #a8b0bf;
+    --text-3: #6b7384;
+    --accent: #7b86ff;
+    --accent-2: #a86bff;
+    --accent-soft: rgba(123, 134, 255, .14);
+    --ok: #43d39e;
+    --warn: #e8b15c;
+    --danger: #ff6b6b;
+    --r-sm: 8px;
+    --r: 12px;
+    --r-lg: 16px;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 12px 32px -12px rgba(0,0,0,.7);
+    --ring: 0 0 0 3px rgba(123, 134, 255, .22);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(900px 500px at 8% -10%, rgba(123,134,255,.10), transparent 60%),
+      radial-gradient(700px 400px at 100% 0%, rgba(168,107,255,.07), transparent 60%);
+    z-index: 0;
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  ::selection { background: rgba(123,134,255,.32); }
+
+  /* ------------------------------------------------------------- topbar */
+  .topbar {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    height: 56px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    background: rgba(8, 9, 12, .72);
+    backdrop-filter: blur(14px);
+    flex: none;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -.01em; }
+  .brand .mark {
+    width: 26px; height: 26px;
+    border-radius: 8px;
+    background: linear-gradient(140deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center;
+    box-shadow: 0 4px 14px -4px rgba(123,134,255,.7);
+  }
+  .brand .mark svg { width: 15px; height: 15px; }
+  .brand small {
+    font-weight: 500; font-size: 11px; color: var(--text-3);
+    letter-spacing: .06em; text-transform: uppercase;
+    border-left: 1px solid var(--line-2); padding-left: 10px; margin-left: 2px;
+  }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    height: 28px; padding: 0 11px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: var(--panel); color: var(--text-2);
+    font-size: 12px; white-space: nowrap;
+  }
+  .pill b { color: var(--text); font-weight: 550; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px rgba(67,211,158,.13); }
+  .dot.bad { background: var(--danger); box-shadow: 0 0 0 3px rgba(255,107,107,.13); }
+  .dot.busy { background: var(--warn); animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .tbtn {
+    height: 30px; padding: 0 12px;
+    border-radius: var(--r-sm); border: 1px solid var(--line);
+    background: transparent; color: var(--text-2); font-size: 12.5px;
+  }
+  .tbtn:hover { color: var(--text); border-color: var(--line-2); background: var(--panel); }
+
+  /* ------------------------------------------------------------ layout */
+  .workspace {
+    position: relative;
+    z-index: 1;
+    flex: 1;
+    display: grid;
+    grid-template-columns: 392px minmax(0, 1fr);
+    min-height: 0;
+    min-width: 0;
+  }
+  .composer, .feed, .grid-wrap { min-width: 0; }
+
+  /* ---------------------------------------------------------- composer */
+  .composer {
+    border-right: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(16,18,23,.85), rgba(11,13,17,.85));
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    scrollbar-width: thin;
+  }
+  .composer::-webkit-scrollbar { width: 8px; }
+  .composer::-webkit-scrollbar-thumb { background: #23262e; border-radius: 4px; }
+
+  .sec-label {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 600; letter-spacing: .07em;
+    text-transform: uppercase; color: var(--text-3);
+    margin-bottom: 9px;
+  }
+  .sec-label .count { letter-spacing: 0; text-transform: none; font-weight: 500; }
+
+  .field { position: relative; }
+  textarea {
+    width: 100%;
+    min-height: 148px;
+    resize: vertical;
+    padding: 13px 14px 30px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    color: var(--text);
+    line-height: 1.55;
+    outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  textarea::placeholder { color: var(--text-3); }
+  textarea:focus { border-color: rgba(123,134,255,.5); box-shadow: var(--ring); }
+  .field .meter {
+    position: absolute; left: 14px; right: 14px; bottom: 9px;
+    display: flex; justify-content: space-between;
+    font-size: 11px; color: var(--text-3); pointer-events: none;
+  }
+  kbd {
+    font: 11px/1 "Segoe UI", system-ui, sans-serif;
+    padding: 3px 5px; border-radius: 5px;
+    background: var(--panel-3); border: 1px solid var(--line-2);
+    color: var(--text-2);
+  }
+
+  .chips { display: grid; gap: 6px; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .chips.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .chip {
+    min-width: 0;
+    height: 34px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--text-2);
+    font-size: 12.5px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    transition: all .13s;
+  }
+  .chip:hover { color: var(--text); border-color: var(--line-2); }
+  .chip[aria-pressed="true"] {
+    color: var(--text);
+    border-color: rgba(123,134,255,.55);
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px rgba(123,134,255,.15);
+  }
+  .chip small { color: var(--text-3); font-size: 11px; }
+  .chip[aria-pressed="true"] small { color: rgba(190,197,255,.75); }
+
+  /* referans görseller */
+  .refs { display: flex; flex-wrap: wrap; gap: 7px; }
+  .ref {
+    position: relative; width: 62px; height: 62px; flex: none;
+    border-radius: var(--r-sm);
+    overflow: hidden; border: 1px solid var(--line); background: var(--panel);
+  }
+  .ref img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .ref .x {
+    position: absolute; top: 3px; right: 3px;
+    width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(8, 9, 12, .8); color: #dfe3ec;
+    backdrop-filter: blur(4px);
+  }
+  .ref .x:hover { background: var(--danger); color: #fff; }
+  .ref .x svg { width: 9px; height: 9px; }
+  .ref .tag {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 2px 5px; font-size: 9.5px; letter-spacing: .02em;
+    color: #d8dce6; background: linear-gradient(180deg, transparent, rgba(0,0,0,.75));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ref-add {
+    width: 62px; height: 62px; flex: none; padding: 0;
+    border: 1px dashed var(--line-2); border-radius: var(--r-sm);
+    background: transparent; color: var(--text-3);
+    display: grid; place-items: center;
+    transition: border-color .13s, color .13s, background .13s;
+  }
+  .ref-add:disabled { opacity: .35; cursor: default; }
+  .refs.many .ref, .refs.many .ref-add { width: 48px; height: 48px; }
+  .ref-add:hover { border-color: rgba(123,134,255,.6); color: var(--text); background: var(--accent-soft); }
+  .ref-add svg { width: 16px; height: 16px; }
+  .refs.drag .ref-add { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+  .ref-hint { margin: 7px 0 0; font-size: 11px; color: var(--text-3); line-height: 1.45; }
+  .ref-hint b { color: var(--text-2); font-weight: 550; }
+  .ref-hint.hide { display: none; }
+
+  /* galeriden referans seçici */
+  .pick {
+    position: fixed; inset: 0; z-index: 60;
+    display: none; place-items: center;
+    background: rgba(4, 5, 8, .7);
+    backdrop-filter: blur(8px);
+    padding: 24px;
+  }
+  .pick.open { display: grid; }
+  .pick .box {
+    width: min(760px, 100%); max-height: min(76vh, 640px);
+    display: flex; flex-direction: column;
+    border: 1px solid var(--line-2); border-radius: var(--r-lg);
+    background: var(--panel); box-shadow: 0 30px 90px -30px #000;
+    overflow: hidden;
+  }
+  .pick .head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 16px; border-bottom: 1px solid var(--line); flex: none;
+  }
+  .pick .head h3 { margin: 0; font-size: 13.5px; font-weight: 600; }
+  .pick .head .sub { color: var(--text-3); font-size: 12px; }
+  .pick .head .x {
+    margin-left: auto; width: 28px; height: 28px; border-radius: 7px;
+    border: 1px solid var(--line); background: transparent; color: var(--text-2);
+    display: grid; place-items: center;
+  }
+  .pick .head .x:hover { background: var(--panel-3); color: var(--text); }
+  .pick .body { overflow-y: auto; padding: 14px 16px 18px; }
+  .pick .mini-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px;
+  }
+  .pick .mini {
+    position: relative; padding: 0; aspect-ratio: 1;
+    border: 1px solid var(--line); border-radius: 9px; overflow: hidden;
+    background: var(--bg-2);
+  }
+  .pick .mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .pick .mini:hover { border-color: rgba(123,134,255,.7); }
+  .pick .mini.picked { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .pick .mini.picked::after {
+    content: ""; position: absolute; inset: 0; background: rgba(123,134,255,.16);
+  }
+  .pick .none { color: var(--text-3); font-size: 12.5px; padding: 22px 4px; }
+
+  .row-2, .gif-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .gif-opts { margin-top: 16px; }
+  .gif-opts[hidden] { display: none; }
+
+  select, .num {
+    width: 100%;
+    height: 38px;
+    padding: 0 11px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    color: var(--text);
+    outline: none;
+    appearance: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  select {
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' fill='none' stroke='%236b7384' stroke-width='1.6' stroke-linecap='round'/></svg>");
+    background-repeat: no-repeat;
+    background-position: right 11px center;
+    padding-right: 28px;
+  }
+  select:focus, .num:focus-within { border-color: rgba(123,134,255,.5); box-shadow: var(--ring); }
+  .num { display: flex; align-items: center; gap: 2px; padding: 0 4px; }
+  .num button {
+    width: 26px; height: 26px; flex: none;
+    border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-2); font-size: 15px; line-height: 1;
+  }
+  .num button:hover { background: var(--panel-3); color: var(--text); }
+  .num output { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
+
+  .go {
+    position: relative;
+    display: flex; align-items: center; justify-content: center; gap: 9px;
+    height: 44px;
+    border: 0;
+    border-radius: var(--r);
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    color: #fff;
+    font-weight: 600;
+    letter-spacing: -.01em;
+    box-shadow: 0 8px 24px -10px rgba(123,134,255,.9), inset 0 1px 0 rgba(255,255,255,.18);
+    transition: filter .15s, transform .06s;
+  }
+  .go:hover:not(:disabled) { filter: brightness(1.08); }
+  .go:active:not(:disabled) { transform: translateY(1px); }
+  .go:disabled { cursor: default; filter: saturate(.35) brightness(.62); box-shadow: none; }
+  .go .spin {
+    width: 15px; height: 15px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.3); border-top-color: #fff;
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .go .timer { font-variant-numeric: tabular-nums; opacity: .8; font-weight: 500; }
+
+  .statusline { min-height: 18px; font-size: 12px; color: var(--text-3); display: flex; gap: 6px; align-items: center; }
+  .statusline.err { color: var(--danger); }
+  .statusline.ok { color: var(--ok); }
+
+  /* -------------------------------------------------------------- feed */
+  .feed { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+
+  .feedbar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--line);
+    flex: none;
+  }
+  .feedbar h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+  .feedbar .total { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .search {
+    margin-left: auto;
+    display: flex; align-items: center; gap: 7px;
+    height: 32px; width: 220px; padding: 0 11px;
+    border: 1px solid var(--line); border-radius: 999px;
+    background: var(--panel); color: var(--text-3);
+    transition: border-color .15s, width .18s;
+  }
+  .search:focus-within { border-color: rgba(123,134,255,.45); width: 260px; }
+  .search svg { width: 13px; height: 13px; flex: none; }
+  .search input {
+    flex: 1; min-width: 0; border: 0; background: none; outline: none;
+    color: var(--text); font-size: 12.5px;
+  }
+  .search input::placeholder { color: var(--text-3); }
+  select.mini {
+    width: auto; height: 32px; padding: 0 26px 0 10px; font-size: 12.5px;
+    border-radius: 999px; color: var(--text-2);
+  }
+
+  .grid-wrap { flex: 1; overflow-y: auto; padding: 20px 22px 40px; scrollbar-width: thin; }
+  .grid-wrap::-webkit-scrollbar { width: 10px; }
+  .grid-wrap::-webkit-scrollbar-thumb { background: #23262e; border-radius: 5px; border: 2px solid var(--bg); }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+
+  .card {
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    background: var(--panel);
+    overflow: hidden;
+    transition: border-color .15s, transform .15s, box-shadow .15s;
+    animation: rise .22s ease-out both;
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  .card:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
+  .card .shot {
+    position: relative;
+    background: linear-gradient(115deg, #14161c 25%, #191c24 37%, #14161c 63%);
+    background-size: 400% 100%;
+    animation: shimmer 1.4s ease-in-out infinite;
+    aspect-ratio: 4 / 3;
+    overflow: hidden;
+  }
+  .card.loaded .shot { animation: none; background: #0c0e12; }
+  /* dikey görseller kırpılmasın: kutu içinde tamamı görünür */
+  .card.tall .shot {
+    background: radial-gradient(90% 90% at 50% 0%, #161a22, #0a0c10);
+    display: grid; place-items: center;
+  }
+  .card.tall .shot img { object-fit: contain; inset: 6px; width: calc(100% - 12px); height: calc(100% - 12px); }
+  .card.tall:hover .shot img { transform: none; }
+  @keyframes shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+  .card .shot img {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%; object-fit: cover;
+    opacity: 0; transition: opacity .3s, transform .35s;
+  }
+  .card.loaded .shot img { opacity: 1; }
+  .card:hover .shot img { transform: scale(1.02); }
+
+  .card .veil {
+    position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(0,0,0,0) 42%, rgba(0,0,0,.78));
+    opacity: 0; transition: opacity .18s;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 11px; gap: 8px;
+  }
+  .card:hover .veil, .card:focus-within .veil { opacity: 1; }
+  .card .veil p {
+    margin: 0; font-size: 12px; line-height: 1.45; color: #d8dce6;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; opacity: .92;
+  }
+  .actions { display: flex; gap: 6px; }
+  .ibtn {
+    height: 28px; min-width: 28px; padding: 0 8px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    border: 1px solid rgba(255,255,255,.14);
+    border-radius: 7px;
+    background: rgba(18,20,26,.72);
+    backdrop-filter: blur(6px);
+    color: #dfe3ec; font-size: 11.5px;
+    transition: background .13s, color .13s, border-color .13s;
+  }
+  .ibtn:hover { background: rgba(255,255,255,.14); color: #fff; }
+  .ibtn svg { width: 13px; height: 13px; }
+  .ibtn.danger:hover { background: rgba(255,107,107,.22); border-color: rgba(255,107,107,.5); color: #ffd9d9; }
+  .ibtn.armed { background: rgba(255,107,107,.9); border-color: transparent; color: #fff; }
+  .ibtn.grow { flex: 1; }
+
+  .card .foot {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 11px 9px;
+    font-size: 11.5px; color: var(--text-3);
+    border-top: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  .card .foot .name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    color: var(--text-2);
+  }
+  .card .foot .dims { margin-left: auto; flex: none; display: flex; align-items: center; gap: 6px; }
+  .card .foot .gifbadge {
+    padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 600;
+    letter-spacing: .02em; color: #0b2b23; background: #5ee0b5;
+  }
+
+  /* canlı kart */
+  .card.live { border-color: rgba(123,134,255,.35); }
+  .card.live .shot {
+    animation: none;
+    background: radial-gradient(120% 120% at 30% 0%, rgba(123,134,255,.16), transparent 55%), #0c0e12;
+    display: grid; place-items: center;
+  }
+  .card.live .pulse {
+    width: 42px; height: 42px; border-radius: 50%;
+    border: 2px solid rgba(123,134,255,.2); border-top-color: var(--accent);
+    animation: spin 1s linear infinite;
+  }
+  .card.live .state {
+    position: absolute; left: 0; right: 0; bottom: 12px;
+    text-align: center; font-size: 12px; color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
+  }
+
+  /* boş durum */
+  .empty {
+    height: 100%; min-height: 340px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; gap: 10px; color: var(--text-3);
+  }
+  .empty .art {
+    width: 64px; height: 64px; border-radius: 18px;
+    border: 1px solid var(--line); background: var(--panel);
+    display: grid; place-items: center; margin-bottom: 6px;
+  }
+  .empty .art svg { width: 26px; height: 26px; color: var(--text-2); }
+  .empty strong { color: var(--text); font-weight: 600; font-size: 14px; }
+  .empty span { font-size: 12.5px; max-width: 320px; line-height: 1.6; }
+
+  /* ---------------------------------------------------------- lightbox */
+  .lb {
+    position: fixed; inset: 0; z-index: 50;
+    display: none;
+    background: rgba(4, 5, 8, .82);
+    backdrop-filter: blur(10px);
+  }
+  .lb.open { display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
+  .lb .stage {
+    display: grid; place-items: center; padding: 34px; min-width: 0;
+  }
+  .lb .stage img {
+    max-width: 100%; max-height: calc(100vh - 68px);
+    border-radius: 10px; box-shadow: 0 30px 80px -20px rgba(0,0,0,.9);
+    background: #000;
+  }
+  .lb .side {
+    border-left: 1px solid var(--line);
+    background: rgba(12,14,18,.9);
+    padding: 22px;
+    display: flex; flex-direction: column; gap: 18px;
+    overflow-y: auto;
+  }
+  .lb .side h3 {
+    margin: 0; font-size: 11px; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--text-3); font-weight: 600;
+  }
+  .lb .prompt {
+    font-size: 13px; line-height: 1.6; color: var(--text);
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--r); padding: 12px; margin: 0;
+    max-height: 34vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+  }
+  .lb dl {
+    margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 8px 14px;
+    font-size: 12.5px;
+  }
+  .lb dt { color: var(--text-3); }
+  .lb dd { margin: 0; text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .lb .lb-refs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .lb .lb-refs button {
+    position: relative; padding: 0; aspect-ratio: 1;
+    border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
+    background: var(--bg-2);
+  }
+  .lb .lb-refs button:hover { border-color: rgba(123,134,255,.65); }
+  .lb .lb-refs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lb .lb-refs span {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    font-size: 9px; padding: 2px 4px; color: #dfe3ec;
+    background: linear-gradient(180deg, transparent, rgba(0,0,0,.8));
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .lb .lbacts { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+  .btn {
+    height: 38px; padding: 0 14px; border-radius: var(--r-sm);
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    border: 1px solid var(--line-2); background: var(--panel); color: var(--text);
+    font-size: 13px; transition: background .13s, border-color .13s;
+  }
+  .btn:hover { background: var(--panel-3); border-color: rgba(255,255,255,.2); }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; font-weight: 550; }
+  .btn.primary:hover { filter: brightness(1.08); background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  .btn.danger:hover { background: rgba(255,107,107,.16); border-color: rgba(255,107,107,.45); color: #ffd9d9; }
+  .lb .close {
+    position: absolute; top: 16px; right: 356px;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--line-2); background: rgba(16,18,23,.8); color: var(--text-2);
+    display: grid; place-items: center;
+  }
+  .lb .close:hover { color: var(--text); background: var(--panel-3); }
+
+  /* ----------------------------------------------------------- hesaplar */
+  #auth-pill { cursor: pointer; transition: border-color .13s, background .13s; }
+  #auth-pill:hover { border-color: var(--line-2); background: var(--panel-2); }
+  .acct {
+    position: fixed; inset: 0; z-index: 60; display: none;
+    place-items: center; padding: 24px;
+    background: rgba(4,5,8,.76); backdrop-filter: blur(10px);
+  }
+  .acct.open { display: grid; }
+  .acct .box {
+    width: min(560px, 100%); max-height: calc(100vh - 48px);
+    display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line-2);
+    border-radius: var(--r-lg); box-shadow: 0 40px 90px -30px rgba(0,0,0,.95);
+    overflow: hidden;
+  }
+  .acct .head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 18px 20px 14px; border-bottom: 1px solid var(--line);
+  }
+  .acct .head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .acct .head p { margin: 2px 0 0; font-size: 12px; color: var(--text-3); }
+  .acct .head .x {
+    margin-left: auto; width: 30px; height: 30px; border-radius: 8px;
+    border: 1px solid var(--line); background: transparent; color: var(--text-2);
+    display: grid; place-items: center;
+  }
+  .acct .head .x:hover { color: var(--text); background: var(--panel-3); }
+  .acct .body { padding: 16px 20px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; }
+  .acct-list { display: flex; flex-direction: column; gap: 8px; }
+  .acct-row {
+    display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+    padding: 12px 13px; border: 1px solid var(--line); border-radius: var(--r);
+    background: var(--panel-2);
+  }
+  .acct-row.on { border-color: rgba(123,134,255,.55); background: rgba(123,134,255,.07); }
+  .acct-row .who { min-width: 0; }
+  .acct-row .who b { display: block; font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-row .who span { display: block; font-size: 11.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .acct-row .meta { display: flex; align-items: center; gap: 6px; margin-top: 5px; flex-wrap: wrap; }
+  .acct-row .tag {
+    font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+    border: 1px solid var(--line-2); color: var(--text-2); letter-spacing: .01em;
+  }
+  .acct-row .tag.ok { color: #9ff0cf; border-color: rgba(67,211,158,.35); background: rgba(67,211,158,.09); }
+  .acct-row .tag.warn { color: #f2cd93; border-color: rgba(232,177,92,.35); background: rgba(232,177,92,.09); }
+  .acct-row .tag.bad { color: #ffc0c0; border-color: rgba(255,107,107,.35); background: rgba(255,107,107,.09); }
+  .acct-row .ops { display: flex; gap: 6px; }
+  .acct-row .ops button { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 7px; }
+  .acct-empty {
+    padding: 18px; text-align: center; color: var(--text-3); font-size: 12.5px;
+    border: 1px dashed var(--line-2); border-radius: var(--r);
+  }
+  .acct .sep { display: flex; align-items: center; gap: 10px; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+  .acct .sep::before, .acct .sep::after { content: ""; height: 1px; background: var(--line); flex: 1; }
+  .acct .login { display: flex; flex-direction: column; gap: 10px; }
+  .acct .login .btn { width: 100%; }
+  .acct .login .url {
+    display: none; gap: 8px; align-items: center;
+    border: 1px solid var(--line); border-radius: var(--r-sm);
+    background: var(--bg-2); padding: 9px 10px;
+  }
+  .acct .login .url.show { display: flex; }
+  .acct .login .url code {
+    flex: 1; min-width: 0; font-size: 11px; color: var(--text-2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .acct .login .url button { flex: none; height: 26px; padding: 0 9px; font-size: 11px; }
+  .acct details { border-top: 1px solid var(--line); padding-top: 12px; }
+  .acct summary { cursor: pointer; font-size: 12.5px; color: var(--text-2); }
+  .acct summary:hover { color: var(--text); }
+  .acct details .inner { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .acct textarea {
+    width: 100%; min-height: 96px; resize: vertical;
+    background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r-sm);
+    padding: 10px; font: 11.5px/1.5 ui-monospace, Consolas, monospace; color: var(--text);
+  }
+  .acct textarea:focus, .acct input:focus { outline: none; border-color: rgba(123,134,255,.6); box-shadow: var(--ring); }
+  .acct input[type=text] {
+    height: 34px; background: var(--bg-2); border: 1px solid var(--line-2);
+    border-radius: var(--r-sm); padding: 0 10px; font-size: 12.5px;
+  }
+  .acct .note { font-size: 11.5px; color: var(--text-3); line-height: 1.55; }
+
+  /* ------------------------------------------------------------ toasts */
+  .toasts {
+    position: fixed; right: 18px; bottom: 18px; z-index: 90;
+    display: flex; flex-direction: column; gap: 8px; align-items: flex-end;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    max-width: 380px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    border: 1px solid var(--line-2);
+    background: rgba(22,25,32,.96);
+    backdrop-filter: blur(10px);
+    box-shadow: var(--shadow);
+    font-size: 12.5px; line-height: 1.5; color: var(--text);
+    animation: toastin .2s ease-out both;
+    display: flex; gap: 9px; align-items: flex-start;
+  }
+  .toast .bar { width: 3px; border-radius: 2px; background: var(--accent); align-self: stretch; flex: none; }
+  .toast.err .bar { background: var(--danger); }
+  .toast.ok .bar { background: var(--ok); }
+  .toast.out { animation: toastout .18s ease-in both; }
+  @keyframes toastin { from { opacity: 0; transform: translateY(8px) scale(.98); } }
+  @keyframes toastout { to { opacity: 0; transform: translateY(6px) scale(.98); } }
+
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* ------------------------------------------------------------ mobil */
+  @media (max-width: 1000px) {
+    /* tek sütun: sayfa kendisi kaydırılır, paneller iç kaydırma yapmaz */
+    html, body { height: auto; min-height: 100%; }
+    body { overflow: auto; }
+    .workspace { grid-template-columns: minmax(0, 1fr); flex: none; }
+    .composer {
+      border-right: 0; border-bottom: 1px solid var(--line);
+      overflow: visible; padding-bottom: 22px;
+    }
+    .feed { min-height: 0; }
+    .grid-wrap { overflow: visible; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(min(228px, 100%), 1fr)); }
+    .lb.open { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; }
+    .lb .stage { padding: 18px; }
+    .lb .stage img { max-height: 56vh; }
+    .lb .side { border-left: 0; border-top: 1px solid var(--line); max-height: 42vh; }
+    .lb .close { right: 16px; top: 12px; }
+    .search { width: 150px; }
+    .search:focus-within { width: 170px; }
+  }
+  @media (max-width: 760px) {
+    .topbar {
+      height: auto;
+      min-height: 56px;
+      padding: 10px 14px;
+      flex-wrap: wrap;
+      gap: 8px 10px;
+    }
+    .topbar .spacer { display: none; }
+    .brand small { display: none; }
+    #model-pill { display: none; }
+    .pill { height: 26px; padding: 0 9px; font-size: 11.5px; }
+    .tbtn { margin-left: auto; }
+  }
+  @media (max-width: 560px) {
+    .composer { padding: 16px; }
+    .grid-wrap { padding: 14px 14px 32px; }
+    .feedbar { flex-wrap: wrap; padding: 12px 14px; }
+    .search { margin-left: 0; order: 3; width: 100%; }
+    .search:focus-within { width: 100%; }
+    .chips { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .chips.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #count-pill { display: none; }
+  }
+  @media (hover: none) {
+    .card .veil { opacity: 1; background: linear-gradient(180deg, rgba(0,0,0,0) 55%, rgba(0,0,0,.72)); }
+    .card .veil p { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="M4 17l4.6-4.2a2 2 0 0 1 2.7 0L16 17"/><path d="M15 14l1.8-1.6a2 2 0 0 1 2.7 0L21 13.8"/>
+      </svg>
+    </span>
+    imgcli <small>studio</small>
+  </div>
+
+  <div class="spacer"></div>
+
+  <span class="pill" id="model-pill" title="Görsel modeli"><span class="dot ok"></span><b>gpt-image-2</b></span>
+  <span class="pill" id="auth-pill" title="Kimlik durumu"><span class="dot"></span><span id="auth-text">kontrol ediliyor…</span></span>
+  <span class="pill" id="count-pill" title="Kayıtlı görseller"><b id="count-total">0</b>&nbsp;görsel · <span id="count-size">0 MB</span></span>
+  <button class="tbtn" id="refresh" type="button" title="Galeriyi yenile">Yenile</button>
+</header>
+
+<div class="workspace">
+  <aside class="composer">
+    <form id="form" novalidate>
+      <div class="sec-label">
+        <span>İstem</span>
+        <span class="count"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span>
+      </div>
+      <div class="field">
+        <textarea id="prompt" placeholder="Sahneyi, ışığı, üslubu ve kompozisyonu yaz. Örn: gün batımında terk edilmiş bir fener, yağlı boya, sıcak turuncu ışık."></textarea>
+        <div class="meter"><span id="pcount">0</span><span>Ctrl+Enter ile oluştur</span></div>
+      </div>
+
+      <div class="sec-label" style="margin-top:18px">
+        <span>Referans</span>
+        <span class="count" id="ref-count">0 / 16</span>
+      </div>
+      <div class="refs" id="refs">
+        <button class="ref-add" id="ref-add" type="button" title="Referans görsel ekle (galeriden, dosyadan, yapıştır veya sürükle)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </div>
+      <p class="ref-hint" id="ref-hint">Galeriden bir görsel seç, dosya bırak ya da <b>Ctrl+V</b> ile yapıştır. Referans varken model yeni görsel üretmez, verileni düzenler.</p>
+      <input type="file" id="ref-file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+
+      <div class="sec-label" style="margin-top:18px">
+        <span>Oran</span><span class="count" id="size-readout">oto</span>
+      </div>
+      <div class="chips" id="ratio" role="group" aria-label="En-boy oranı">
+        <button class="chip" type="button" data-size="auto" aria-pressed="true">oto</button>
+        <button class="chip" type="button" data-size="1024x1024" aria-pressed="false">1:1</button>
+        <button class="chip" type="button" data-size="1536x1024" aria-pressed="false">3:2</button>
+        <button class="chip" type="button" data-size="1024x1536" aria-pressed="false">2:3</button>
+        <button class="chip" type="button" data-size="2048x1152" aria-pressed="false">16:9</button>
+        <button class="chip" type="button" data-size="1152x2048" aria-pressed="false">9:16</button>
+      </div>
+
+      <div class="sec-label" style="margin-top:18px"><span>Kalite</span></div>
+      <div class="chips four" id="quality" role="group" aria-label="Kalite">
+        <button class="chip" type="button" data-q="auto" aria-pressed="true">oto</button>
+        <button class="chip" type="button" data-q="low" aria-pressed="false">düşük</button>
+        <button class="chip" type="button" data-q="medium" aria-pressed="false">orta</button>
+        <button class="chip" type="button" data-q="high" aria-pressed="false">yüksek</button>
+      </div>
+
+      <div class="row-2" style="margin-top:18px">
+        <div>
+          <div class="sec-label"><span>Biçim</span></div>
+          <select id="format" aria-label="Dosya biçimi">
+            <option value="png" selected>PNG</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WEBP</option>
+            <option value="gif">GIF · animasyon</option>
+          </select>
+        </div>
+        <div>
+          <div class="sec-label"><span>Adet</span><span class="count" id="n-hint">1 istek</span></div>
+          <div class="num">
+            <button type="button" id="dec" aria-label="Azalt">−</button>
+            <output id="n-val">1</output>
+            <button type="button" id="inc" aria-label="Arttır">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="gif-opts" id="gif-opts" hidden>
+        <div>
+          <div class="sec-label"><span>Kare</span><span class="count" id="frames-readout">9</span></div>
+          <select id="frames" aria-label="Kare sayısı">
+            <option value="4">4 kare</option>
+            <option value="6">6 kare</option>
+            <option value="8">8 kare</option>
+            <option value="9" selected>9 kare</option>
+            <option value="12">12 kare</option>
+            <option value="16">16 kare</option>
+          </select>
+        </div>
+        <div>
+          <div class="sec-label"><span>Hız</span><span class="count" id="delay-readout">120 ms</span></div>
+          <select id="frame-delay" aria-label="Kare süresi">
+            <option value="60">hızlı</option>
+            <option value="120" selected>normal</option>
+            <option value="200">yavaş</option>
+            <option value="350">çok yavaş</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:10px;margin-top:20px">
+        <button class="go" id="go" type="submit">
+          <span id="go-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block">
+              <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>
+            </svg>
+          </span>
+          <span id="go-label">Oluştur</span>
+          <span class="timer" id="go-timer" hidden></span>
+        </button>
+        <div class="statusline" id="status" role="status" aria-live="polite"></div>
+      </div>
+    </form>
+  </aside>
+
+  <main class="feed">
+    <div class="feedbar">
+      <h2>Galeri</h2>
+      <span class="total" id="shown-count">0</span>
+      <label class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+        <input id="q" type="search" placeholder="İstemde ara…" autocomplete="off">
+      </label>
+      <select class="mini" id="sort" aria-label="Sıralama">
+        <option value="new" selected>Yeni → eski</option>
+        <option value="old">Eski → yeni</option>
+        <option value="big">Büyük → küçük</option>
+      </select>
+    </div>
+
+    <div class="grid-wrap" id="scroll">
+      <div class="grid" id="grid"></div>
+    </div>
+  </main>
+</div>
+
+<div class="lb" id="lb" role="dialog" aria-modal="true" aria-label="Görsel ayrıntısı">
+  <div class="stage"><img id="lb-img" alt=""></div>
+  <div class="side">
+    <div>
+      <h3>İstem</h3>
+      <p class="prompt" id="lb-prompt"></p>
+    </div>
+    <div id="lb-refs-wrap" hidden>
+      <h3>Referanslar</h3>
+      <div class="lb-refs" id="lb-refs"></div>
+    </div>
+    <div>
+      <h3>Ayrıntılar</h3>
+      <dl>
+        <dt>Dosya</dt><dd id="lb-file">—</dd>
+        <dt>Çözünürlük</dt><dd id="lb-dims">—</dd>
+        <dt>Boyut</dt><dd id="lb-bytes">—</dd>
+        <dt>Kalite</dt><dd id="lb-quality">—</dd>
+        <dt>Süre</dt><dd id="lb-secs">—</dd>
+        <dt>Tarih</dt><dd id="lb-date">—</dd>
+        <dt>Model</dt><dd id="lb-model">—</dd>
+      </dl>
+    </div>
+    <div class="lbacts">
+      <a class="btn primary" id="lb-dl" download>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 19h16"/></svg>
+        İndir
+      </a>
+      <button class="btn" id="lb-edit" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></svg>
+        Bununla düzenle
+      </button>
+      <button class="btn" id="lb-copy" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+        İstemi kopyala
+      </button>
+      <button class="btn danger" id="lb-del" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>
+        <span id="lb-del-label">Sil</span>
+      </button>
+    </div>
+  </div>
+  <button class="close" id="lb-close" type="button" aria-label="Kapat">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+  </button>
+</div>
+
+<div class="pick" id="pick" role="dialog" aria-modal="true" aria-label="Galeriden referans seç">
+  <div class="box">
+    <div class="head">
+      <h3>Galeriden referans seç</h3>
+      <span class="sub" id="pick-left"></span>
+      <button class="x" id="pick-close" type="button" aria-label="Kapat">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="body" id="pick-body"></div>
+  </div>
+</div>
+
+<div class="acct" id="acct" role="dialog" aria-modal="true" aria-label="Hesaplar">
+  <div class="box">
+    <div class="head">
+      <div>
+        <h2>Hesaplar</h2>
+        <p>Codex / OpenAI oturumları — token ve çerezler otomatik yenilenir.</p>
+      </div>
+      <button class="x" id="acct-close" type="button" title="Kapat" aria-label="Kapat">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="body">
+      <div class="acct-list" id="acct-list"></div>
+
+      <div class="sep">giriş</div>
+      <div class="login">
+        <button class="btn primary" id="acct-login" type="button">Tarayıcıyla giriş yap</button>
+        <div class="url" id="acct-url">
+          <code id="acct-url-text"></code>
+          <button class="tbtn" id="acct-url-copy" type="button">Kopyala</button>
+        </div>
+        <p class="note" id="acct-login-note">Tarayıcı açılmazsa bağlantıyı kopyalayıp bu makinedeki tarayıcıya yapıştır.</p>
+      </div>
+
+      <details>
+        <summary>auth.json yapıştır</summary>
+        <div class="inner">
+          <p class="note">Başka bir makinedeki <code>~/.codex/auth.json</code> içeriğini yapıştır; yeni hesap olarak eklenir. Dosya bu makineden çıkmaz.</p>
+          <input type="text" id="acct-label" placeholder="Etiket (isteğe bağlı)">
+          <textarea id="acct-json" placeholder='{"auth_mode":"chatgpt","tokens":{...}}' spellcheck="false"></textarea>
+          <button class="btn" id="acct-import" type="button">Hesabı ekle</button>
+        </div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const grid = $("grid");
+const scroll = $("scroll");
+
+const state = {
+  items: [],
+  query: "",
+  sort: "new",
+  busy: false,
+  jobId: null,
+  startedAt: 0,
+  ticker: null,
+  n: 1,
+  size: "auto",
+  quality: "auto",
+  refs: [],        // referanslar: {id, name?, data?, src, label}
+  open: null,      // lightbox'taki öğe adı
+};
+
+/* ------------------------------------------------------------- yardımcı */
+
+const fmtBytes = (n) => n < 1024 ? n + " B"
+  : n < 1048576 ? (n / 1024).toFixed(0) + " KB"
+  : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB";
+
+const fmtDate = (ms) => new Date(ms).toLocaleString("tr-TR",
+  { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function toast(text, kind = "", ttl = 4200) {
+  const el = document.createElement("div");
+  el.className = "toast" + (kind ? " " + kind : "");
+  const bar = document.createElement("span");
+  bar.className = "bar";
+  const body = document.createElement("span");
+  body.textContent = text;
+  el.append(bar, body);
+  $("toasts").append(el);
+  setTimeout(() => {
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 200);
+  }, ttl);
+}
+
+function setStatus(text, kind = "") {
+  const el = $("status");
+  el.textContent = text || "";
+  el.className = "statusline" + (kind ? " " + kind : "");
+}
+
+function thumbURL(name) {
+  return "/thumb/" + encodeURIComponent(name);
+}
+function fullURL(name) {
+  return "/img/" + encodeURIComponent(name);
+}
+
+/* ------------------------------------------------------------- seçimler */
+
+function setPressed(container, attr, value) {
+  for (const b of container.querySelectorAll(".chip")) {
+    b.setAttribute("aria-pressed", String(b.dataset[attr] === value));
+  }
+}
+
+$("ratio").addEventListener("click", (ev) => {
+  const b = ev.target.closest(".chip");
+  if (!b) return;
+  state.size = b.dataset.size;
+  setPressed($("ratio"), "size", state.size);
+  $("size-readout").textContent =
+    state.size === "auto" ? "oto" : state.size.replace("x", " × ");
+});
+
+$("quality").addEventListener("click", (ev) => {
+  const b = ev.target.closest(".chip");
+  if (!b) return;
+  state.quality = b.dataset.q;
+  setPressed($("quality"), "q", state.quality);
+});
+
+$("prompt").addEventListener("input", (ev) => {
+  $("pcount").textContent = ev.target.value.length;
+});
+
+function gifMode() { return $("format").value === "gif"; }
+
+function syncFormat() {
+  const gif = gifMode();
+  $("gif-opts").hidden = !gif;
+  // GIF'in boyutu ızgaradan gelir; oran seçimi anlamsız kalır
+  $("ratio").previousElementSibling.style.opacity = gif ? ".4" : "";
+  $("ratio").style.opacity = gif ? ".45" : "";
+  $("ratio").style.pointerEvents = gif ? "none" : "";
+  $("go-label").textContent = gif ? "Animasyon oluştur"
+    : state.refs.length ? "Düzenle" : "Oluştur";
+}
+
+$("format").addEventListener("change", syncFormat);
+$("frames").addEventListener("change", () => {
+  $("frames-readout").textContent = $("frames").value;
+});
+$("frame-delay").addEventListener("change", () => {
+  $("delay-readout").textContent = $("frame-delay").value + " ms";
+});
+
+function syncN() {
+  $("n-val").textContent = state.n;
+  const hint = $("n-hint");
+  if (hint) hint.textContent = state.n > 1 ? `${state.n} istek` : "1 istek";
+}
+$("inc").addEventListener("click", () => { state.n = Math.min(4, state.n + 1); syncN(); });
+$("dec").addEventListener("click", () => { state.n = Math.max(1, state.n - 1); syncN(); });
+
+/* ------------------------------------------------------------ referanslar */
+
+const MAX_REFS = 16;
+const REF_BYTES = 32 * 1024 * 1024;   // tek dosya; toplamı sunucu denetler (64 MB)
+
+function refsFull() { return state.refs.length >= MAX_REFS; }
+
+function renderRefs() {
+  const box = $("refs");
+  box.replaceChildren();
+
+  for (const ref of state.refs) {
+    const el = document.createElement("div");
+    el.className = "ref";
+    el.title = ref.label;
+
+    const img = document.createElement("img");
+    img.src = ref.src;
+    img.alt = ref.label;
+
+    const x = document.createElement("button");
+    x.className = "x";
+    x.type = "button";
+    x.title = "Kaldır";
+    x.setAttribute("aria-label", "Referansı kaldır");
+    x.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    x.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      state.refs = state.refs.filter((r) => r.id !== ref.id);
+      renderRefs();
+    });
+
+    const tag = document.createElement("span");
+    tag.className = "tag";
+    tag.textContent = ref.label;
+
+    el.append(img, x, tag);
+    box.append(el);
+  }
+
+  const add = document.createElement("button");
+  add.className = "ref-add";
+  add.type = "button";
+  add.id = "ref-add";
+  add.title = refsFull() ? `En fazla ${MAX_REFS} referans` : "Referans görsel ekle";
+  add.disabled = refsFull();
+  add.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
+  box.append(add);   // tıklama document üzerindeki delege dinleyicide
+
+  box.classList.toggle("many", state.refs.length > 8);
+  $("ref-count").textContent = `${state.refs.length} / ${MAX_REFS}`;
+  $("go-label").textContent = state.busy ? "Üretiliyor" : state.refs.length ? "Düzenle" : "Oluştur";
+}
+
+function addRef(ref) {
+  if (refsFull()) { toast(`En fazla ${MAX_REFS} referans eklenebilir.`, "err", 2600); return false; }
+  const dup = state.refs.some((r) => (ref.name && r.name === ref.name));
+  if (dup) return false;
+  state.refs.push(ref);
+  renderRefs();
+  return true;
+}
+
+function addRefByName(name) {
+  const item = findItem(name);
+  const label = item?.prompt ? item.prompt.trim().slice(0, 26) : name.replace(/\.[^.]+$/, "");
+  return addRef({ id: "g:" + name, name, src: thumbURL(name), label });
+}
+
+function addRefFile(file) {
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+    toast("Desteklenmeyen dosya: " + (file.name || file.type), "err", 3200);
+    return;
+  }
+  if (file.size > REF_BYTES) {
+    toast(`Dosya çok büyük (tek dosya en fazla ${REF_BYTES / 1048576} MB).`, "err", 3200);
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const full = String(reader.result);
+    // kartta tam boy data URL'i göstermek belleği şişirir: 256 px önizleme üret
+    const preview = new Image();
+    preview.onload = () => {
+      const edge = 256;
+      const scale = Math.min(1, edge / Math.max(preview.width, preview.height));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(preview.width * scale));
+      cv.height = Math.max(1, Math.round(preview.height * scale));
+      cv.getContext("2d").drawImage(preview, 0, 0, cv.width, cv.height);
+      addRef({
+        id: "u:" + Math.random().toString(36).slice(2),
+        data: full,
+        src: cv.toDataURL("image/png"),
+        label: (file.name || "yükleme").replace(/\.[^.]+$/, "").slice(0, 42),
+      });
+    };
+    preview.onerror = () => addRef({
+      id: "u:" + Math.random().toString(36).slice(2),
+      data: full,
+      src: full,
+      label: (file.name || "yükleme").replace(/\.[^.]+$/, "").slice(0, 42),
+    });
+    preview.src = full;
+  };
+  reader.onerror = () => toast("Dosya okunamadı.", "err");
+  reader.readAsDataURL(file);
+}
+
+/* galeriden seç */
+function openPicker() {
+  if (refsFull()) return toast(`En fazla ${MAX_REFS} referans eklenebilir.`, "err", 2400);
+  const body = $("pick-body");
+  body.replaceChildren();
+
+  if (!state.items.length) {
+    const none = document.createElement("p");
+    none.className = "none";
+    none.textContent = "Galeri boş. Dosya bırakarak ya da yapıştırarak referans ekleyebilirsin.";
+    body.append(none);
+  } else {
+    const g = document.createElement("div");
+    g.className = "mini-grid";
+    for (const item of visible()) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "mini" + (state.refs.some((r) => r.name === item.name) ? " picked" : "");
+      b.dataset.name = item.name;
+      b.title = item.prompt || item.name;
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.src = thumbURL(item.name);
+      img.alt = item.name;
+      b.append(img);
+      b.addEventListener("click", () => {
+        if (state.refs.some((r) => r.name === item.name)) {
+          state.refs = state.refs.filter((r) => r.name !== item.name);
+          renderRefs();
+          b.classList.remove("picked");
+          $("pick-left").textContent = leftText();
+          return;
+        }
+        if (addRefByName(item.name)) {
+          b.classList.add("picked");
+          $("pick-left").textContent = leftText();
+          if (refsFull()) closePicker();
+        }
+      });
+      g.append(b);
+    }
+    body.append(g);
+  }
+  $("pick-left").textContent = leftText();
+  $("pick").classList.add("open");
+}
+function leftText() { return `${MAX_REFS - state.refs.length} yer kaldı`; }
+function closePicker() { $("pick").classList.remove("open"); }
+
+$("pick-close").addEventListener("click", closePicker);
+$("pick").addEventListener("click", (ev) => {
+  if (ev.target === $("pick")) closePicker();
+});
+
+/* dosya seçimi */
+$("ref-file").addEventListener("change", (ev) => {
+  for (const f of ev.target.files || []) addRefFile(f);
+  ev.target.value = "";
+});
+document.addEventListener("click", (ev) => {
+  const add = ev.target.closest("#ref-add");
+  if (!add) return;
+  if (refsFull()) return;
+  // tıklama: galeri seçici; Shift+tık: doğrudan dosya
+  if (ev.shiftKey) $("ref-file").click();
+  else openPicker();
+});
+
+/* sürükle-bırak */
+{
+  const zone = $("refs");
+  let depth = 0;
+  const rich = (ev) => ev.dataTransfer && Array.from(ev.dataTransfer.types || []).includes("Files");
+  document.addEventListener("dragenter", (ev) => {
+    if (!rich(ev)) return;
+    depth++;
+    zone.classList.add("drag");
+  });
+  document.addEventListener("dragleave", () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) zone.classList.remove("drag");
+  });
+  document.addEventListener("dragover", (ev) => { if (rich(ev)) ev.preventDefault(); });
+  document.addEventListener("drop", (ev) => {
+    if (!rich(ev)) return;
+    ev.preventDefault();
+    depth = 0;
+    zone.classList.remove("drag");
+    for (const f of ev.dataTransfer.files) addRefFile(f);
+  });
+}
+
+/* yapıştır — panoda görsel varsa referans olur, metin varsa normal yapıştırma */
+document.addEventListener("paste", (ev) => {
+  const files = Array.from(ev.clipboardData?.files || [])
+    .filter((f) => f.type.startsWith("image/"));
+  if (!files.length) return;
+  if ((ev.clipboardData.getData("text/plain") || "").trim()) return;
+  ev.preventDefault();
+  for (const f of files) addRefFile(f);
+});
+
+/* --------------------------------------------------------------- galeri */
+
+async function loadMeta() {
+  try {
+    const res = await fetch("/api/meta", { cache: "no-store" });
+    if (!res.ok) throw new Error("meta " + res.status);
+    const m = await res.json();
+
+    const dot = $("auth-pill").querySelector(".dot");
+    const txt = $("auth-text");
+    if (m.auth.ok) {
+      dot.className = "dot ok";
+      const who = (m.auth.label || "").trim();
+      const left = m.auth.expires_in == null ? "" : " · " + leftLabel(m.auth.expires_in);
+      txt.textContent = (who ? who : "kimlik hazır") + left;
+      $("auth-pill").title = (m.auth.email ? m.auth.email + " — " : "") +
+        "Hesaplara tıklayarak yönet";
+    } else {
+      dot.className = "dot bad";
+      txt.textContent = m.auth.reason || "kimlik yok";
+      $("auth-pill").title = (m.auth.hint ? "Çözüm: " + m.auth.hint + " — " : "") + (m.auth.reason || "");
+    }
+
+    $("count-total").textContent = m.counts.total;
+    $("count-size").textContent = fmtBytes(m.counts.bytes);
+  } catch (e) {
+    $("auth-pill").querySelector(".dot").className = "dot bad";
+    $("auth-text").textContent = "sunucuya ulaşılamadı";
+  }
+}
+
+async function loadGallery() {
+  try {
+    const res = await fetch("/api/gallery", { cache: "no-store" });
+    if (!res.ok) throw new Error("galeri " + res.status);
+    const data = await res.json();
+    state.items = data.items || [];
+    render();
+  } catch (e) {
+    toast("Galeri yüklenemedi: " + e.message, "err");
+  }
+}
+
+function visible() {
+  const q = state.query.toLocaleLowerCase("tr");
+  let list = state.items.filter((it) =>
+    !q || (it.prompt || "").toLocaleLowerCase("tr").includes(q) ||
+    it.name.toLowerCase().includes(q));
+  if (state.sort === "old") list.sort((a, b) => a.mtime - b.mtime);
+  else if (state.sort === "big") list.sort((a, b) => b.bytes - a.bytes);
+  else list.sort((a, b) => b.mtime - a.mtime);
+  return list;
+}
+
+function emptyNode() {
+  const wrap = document.createElement("div");
+  wrap.className = "empty";
+  wrap.innerHTML = `
+    <div class="art">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/>
+        <path d="M4 17l4.6-4.2a2 2 0 0 1 2.7 0L16 17"/><path d="M15 14l1.8-1.6a2 2 0 0 1 2.7 0L21 13.8"/>
+      </svg>
+    </div>
+    <strong>${state.query ? "Eşleşen görsel yok" : "Henüz görsel yok"}</strong>
+    <span>${state.query
+      ? "Aramayı temizle ya da başka bir sözcük dene."
+      : "Soldan bir istem yaz, oranı ve kaliteyi seç, Oluştur'a bas. Üretilen görseller burada birikir."}</span>`;
+  return wrap;
+}
+
+function liveCard() {
+  const card = document.createElement("article");
+  card.className = "card live";
+  const shot = document.createElement("div");
+  shot.className = "shot";
+  const ring = document.createElement("div");
+  ring.className = "pulse";
+  const stateEl = document.createElement("div");
+  stateEl.className = "state";
+  stateEl.id = "live-state";
+  stateEl.innerHTML = '<span>üretiliyor</span>';
+  shot.append(ring, stateEl);
+  card.append(shot);
+  return card;
+}
+
+function card(item) {
+  const el = document.createElement("article");
+  el.className = "card" + (item.w && item.h && item.h > item.w * 1.15 ? " tall" : "");
+  el.dataset.name = item.name;
+
+  const shot = document.createElement("div");
+  shot.className = "shot";
+
+  const img = document.createElement("img");
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.alt = item.prompt ? item.prompt.slice(0, 120) : item.name;
+  img.src = thumbURL(item.name);
+  img.addEventListener("load", () => el.classList.add("loaded"), { once: true });
+  img.addEventListener("error", () => el.classList.add("loaded"), { once: true });
+
+  const veil = document.createElement("div");
+  veil.className = "veil";
+
+  const text = document.createElement("p");
+  text.textContent = item.prompt || item.name;
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+
+  const open = document.createElement("button");
+  open.className = "ibtn";
+  open.type = "button";
+  open.dataset.act = "open";
+  open.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V5a1 1 0 0 1 1-1h4M20 9V5a1 1 0 0 0-1-1h-4M4 15v4a1 1 0 0 0 1 1h4M20 15v4a1 1 0 0 1-1 1h-4"/></svg> Aç';
+
+  const edit = document.createElement("button");
+  edit.className = "ibtn";
+  edit.type = "button";
+  edit.dataset.act = "edit";
+  edit.title = "Bununla düzenle";
+  edit.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></svg>';
+
+  const dl = document.createElement("a");
+  dl.className = "ibtn";
+  dl.href = fullURL(item.name);
+  dl.download = item.name;
+  dl.title = "İndir";
+  dl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5"/><path d="M4 19h16"/></svg>';
+
+  const del = document.createElement("button");
+  del.className = "ibtn danger grow";
+  del.type = "button";
+  del.dataset.act = "del";
+  del.title = "Sil";
+  del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>';
+
+  actions.append(open, edit, dl, del);
+  veil.append(text, actions);
+  shot.append(img, veil);
+
+  const foot = document.createElement("div");
+  foot.className = "foot";
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = item.name;
+  name.title = item.name;
+  const dims = document.createElement("span");
+  dims.className = "dims";
+  dims.textContent = item.w && item.h ? `${item.w}×${item.h}` : fmtBytes(item.bytes);
+  if (item.format === "gif") {
+    const badge = document.createElement("span");
+    badge.className = "gifbadge";
+    badge.textContent = `GIF · ${item.frames || "?"} kare`;
+    dims.prepend(badge);
+  }
+  foot.append(name, dims);
+
+  el.append(shot, foot);
+  return el;
+}
+
+function render() {
+  const list = visible();
+  $("shown-count").textContent = list.length ? `${list.length} görsel` : "";
+  grid.replaceChildren();
+
+  if (state.busy) grid.append(liveCard());
+
+  if (!list.length && !state.busy) {
+    grid.style.display = "block";
+    grid.append(emptyNode());
+    return;
+  }
+  grid.style.display = "";
+
+  const frag = document.createDocumentFragment();
+  for (const item of list) frag.append(card(item));
+  grid.append(frag);
+}
+
+grid.addEventListener("click", async (ev) => {
+  const art = ev.target.closest(".card");
+  if (!art) return;
+  const name = art.dataset.name;
+  if (ev.target.closest("a")) return;   // indirme bağlantısı kendi işini yapar
+
+  const btn = ev.target.closest("button[data-act]");
+  if (!btn || btn.dataset.act === "open") return openLightbox(name);
+  if (btn.dataset.act === "edit") return startEdit(name);
+  if (btn.dataset.act === "del") {
+    if (!btn.classList.contains("armed")) {
+      btn.classList.add("armed");
+      btn.dataset.timer = String(setTimeout(() => btn.classList.remove("armed"), 3200));
+      return;
+    }
+    clearTimeout(Number(btn.dataset.timer));
+    await removeImage(name);
+  }
+});
+
+$("q").addEventListener("input", (ev) => {
+  state.query = ev.target.value.trim();
+  render();
+});
+$("sort").addEventListener("change", (ev) => {
+  state.sort = ev.target.value;
+  render();
+});
+$("refresh").addEventListener("click", () => {
+  loadGallery();
+  loadMeta();
+  toast("Galeri yenilendi", "ok", 1800);
+});
+
+/* -------------------------------------------------------------- silme */
+
+async function removeImage(name) {
+  try {
+    const res = await fetch("/api/image/" + encodeURIComponent(name), { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "silinemedi");
+    state.items = state.items.filter((it) => it.name !== name);
+    if (state.refs.some((r) => r.name === name)) {   // referansı silinen görsele bağlı kalmasın
+      state.refs = state.refs.filter((r) => r.name !== name);
+      renderRefs();
+    }
+    if (state.open === name) closeLightbox();
+    render();
+    loadMeta();
+    toast("Görsel silindi", "ok", 2200);
+    return true;
+  } catch (e) {
+    toast("Silinemedi: " + e.message, "err");
+    return false;
+  }
+}
+
+function startEdit(name) {
+  const item = findItem(name);
+  if (!item) return;
+  state.refs = [];
+  addRefByName(name);
+  if ($("lb").classList.contains("open")) closeLightbox();
+  const ta = $("prompt");
+  if (!ta.value.trim()) ta.value = item.prompt || "";
+  $("pcount").textContent = ta.value.length;
+  ta.focus();
+  setStatus(`“${name}” referans olarak eklendi. Düzenlemeyi yaz ve Düzenle'ye bas.`, "ok");
+  const composer = document.querySelector(".composer");
+  if (window.innerWidth <= 1000) {
+    composer.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else {
+    $("refs").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+}
+
+/* ----------------------------------------------------------- lightbox */
+
+function findItem(name) {
+  return state.items.find((it) => it.name === name) || null;
+}
+
+function openLightbox(name) {
+  const item = findItem(name);
+  if (!item) return;
+  state.open = name;
+
+  const img = $("lb-img");
+  img.src = fullURL(name);
+  img.alt = item.prompt || name;
+
+  $("lb-prompt").textContent = item.prompt || "(istem kaydı yok — bu görsel eski bir üretimden)";
+  $("lb-file").textContent = name;
+  $("lb-dims").textContent = (item.w && item.h ? `${item.w} × ${item.h}` : "—")
+    + (item.frames ? ` · ${item.frames} kare · ${item.frame_delay} ms` : "");
+  $("lb-bytes").textContent = fmtBytes(item.bytes);
+  $("lb-quality").textContent = item.quality || "—";
+  $("lb-secs").textContent = item.seconds ? item.seconds + " sn" : "—";
+  $("lb-date").textContent = fmtDate(item.mtime);
+  $("lb-model").textContent = item.model || "gpt-image-2";
+
+  const refs = item.references || [];
+  $("lb-refs-wrap").hidden = !refs.length;
+  const refBox = $("lb-refs");
+  refBox.replaceChildren();
+  for (const ref of refs) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.title = findItem(ref) ? ref + " — referans olarak ekle" : ref;
+    const im = document.createElement("img");
+    im.loading = "lazy";
+    im.src = thumbURL(ref);
+    im.alt = ref;
+    const cap = document.createElement("span");
+    cap.textContent = ref.replace(/\.[^.]+$/, "");
+    b.append(im, cap);
+    if (findItem(ref)) {
+      b.addEventListener("click", () => { addRefByName(ref); toast("Referans eklendi", "ok", 1600); });
+    } else {
+      b.disabled = true;
+    }
+    refBox.append(b);
+  }
+
+  $("lb-edit").dataset.name = name;
+
+  const dl = $("lb-dl");
+  dl.href = fullURL(name);
+  dl.download = name;
+
+  const del = $("lb-del");
+  del.dataset.name = name;
+  $("lb-del-label").textContent = "Sil";
+  del.dataset.armed = "";
+
+  $("lb").classList.add("open");
+  $("lb-close").focus();
+  if (!location.hash.endsWith(encodeURIComponent(name))) {
+    history.pushState(null, "", "#" + encodeURIComponent(name));
+  }
+}
+
+function closeLightbox(fromHash) {
+  $("lb").classList.remove("open");
+  $("lb-img").removeAttribute("src");
+  state.open = null;
+  if (!fromHash && location.hash) history.replaceState(null, "", location.pathname);
+}
+
+/* doğrudan bağlantı: /#<ad> açılışta o görseli açar */
+function syncFromHash() {
+  const name = decodeURIComponent(location.hash.slice(1));
+  if (name && findItem(name)) openLightbox(name);
+  else if (!name && state.open) closeLightbox(true);
+}
+
+$("lb-close").addEventListener("click", closeLightbox);
+$("lb").addEventListener("click", (ev) => {
+  if (ev.target === $("lb") || ev.target.classList.contains("stage")) closeLightbox();
+});
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && $("pick").classList.contains("open")) {
+    closePicker();
+    return;
+  }
+  if (ev.key === "Escape" && $("lb").classList.contains("open")) closeLightbox();
+  const lb = $("lb");
+  if (lb.classList.contains("open") && ["ArrowLeft", "ArrowRight"].includes(ev.key)) {
+    const list = visible();
+    const at = list.findIndex((it) => it.name === state.open);
+    if (at < 0) return;
+    const next = list[(at + (ev.key === "ArrowRight" ? 1 : list.length - 1)) % list.length];
+    if (next) openLightbox(next.name);
+  }
+});
+window.addEventListener("popstate", syncFromHash);
+
+$("lb-copy").addEventListener("click", async () => {
+  const item = findItem(state.open);
+  if (!item) return;
+  try {
+    await navigator.clipboard.writeText(item.prompt || "");
+    toast("İstem kopyalandı", "ok", 1800);
+  } catch {
+    toast("Kopyalanamadı — tarayıcı izni yok", "err");
+  }
+});
+
+$("lb-edit").addEventListener("click", (ev) => {
+  const name = ev.currentTarget.dataset.name;
+  if (name) startEdit(name);
+});
+
+$("lb-del").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget;
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = "1";
+    $("lb-del-label").textContent = "Emin misin? Tekrar bas";
+    setTimeout(() => {
+      if (btn.dataset.armed) {
+        btn.dataset.armed = "";
+        $("lb-del-label").textContent = "Sil";
+      }
+    }, 3500);
+    return;
+  }
+  await removeImage(btn.dataset.name);
+});
+
+/* ------------------------------------------------------------- üretim */
+
+function startTicker() {
+  state.startedAt = Date.now();
+  const timer = $("go-timer");
+  timer.hidden = false;
+  const tick = () => {
+    const s = ((Date.now() - state.startedAt) / 1000).toFixed(0);
+    timer.textContent = s + " sn";
+    const ls = $("live-state");
+    if (ls) ls.firstChild.textContent = `üretiliyor · ${s} sn`;
+  };
+  tick();
+  state.ticker = setInterval(tick, 1000);
+}
+
+function stopTicker() {
+  clearInterval(state.ticker);
+  state.ticker = null;
+  $("go-timer").hidden = true;
+  $("go-timer").textContent = "";
+}
+
+function setBusy(on) {
+  state.busy = on;
+  $("go").disabled = on;
+  $("go-label").textContent = on ? "Üretiliyor"
+    : gifMode() ? "Animasyon oluştur" : state.refs.length ? "Düzenle" : "Oluştur";
+  $("go-icon").style.display = on ? "none" : "";
+  if (on) {
+    const sp = document.createElement("span");
+    sp.className = "spin";
+    $("go").insertBefore(sp, $("go-timer"));
+  } else {
+    $("go").querySelector(".spin")?.remove();
+  }
+  if (on) startTicker(); else stopTicker();
+}
+
+async function poll(jobId) {
+  const deadline = Date.now() + 15 * 60 * 1000;
+  for (;;) {
+    const res = await fetch("/api/job/" + encodeURIComponent(jobId), { cache: "no-store" });
+    if (res.status === 404) throw new Error("iş kayboldu (sunucu yeniden başlamış olabilir)");
+    if (!res.ok) throw new Error("durum " + res.status);
+    const job = await res.json();
+
+    if (job.state === "done") return job;
+    if (job.state === "error") {
+      const err = new Error(job.error || "üretim başarısız");
+      err.detail = job.detail;
+      throw err;
+    }
+    if (Date.now() > deadline) throw new Error("üretim zaman aşımına uğradı");
+    await new Promise((r) => setTimeout(r, 1200));
+  }
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  if (state.busy) return;
+
+  const prompt = $("prompt").value.trim();
+  if (!prompt) {
+    setStatus("İstem boş.", "err");
+    $("prompt").focus();
+    return;
+  }
+
+  const gif = gifMode();
+  setBusy(true);
+  setStatus(gif
+    ? `animasyon kareleri çiziliyor · ${$("frames").value} kare · 20–60 sn sürebilir`
+    : state.refs.length
+      ? `referanstan düzenleniyor · ${state.refs.length} görsel · 10–40 sn sürebilir`
+      : "görsel üretiliyor · 10–40 sn sürebilir");
+  render();
+  scroll.scrollTo({ top: 0, behavior: "smooth" });
+
+  try {
+    const payload = {
+      prompt,
+      size: state.size,
+      quality: state.quality,
+      format: $("format").value,
+      frames: gif ? Number($("frames").value) : undefined,
+      frame_delay: gif ? Number($("frame-delay").value) : undefined,
+      references: state.refs.map((r) => r.data || r.name),
+    };
+    const jobs = [];
+    for (let i = 0; i < state.n; i += 1) {
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `istek reddedildi (${res.status})`);
+      jobs.push(data.job);
+      if (state.n > 1) setStatus(`istek ${i + 1}/${state.n} gönderildi`);
+    }
+    state.jobId = jobs[0] || null;
+
+    let seconds = 0;
+    let count = 0;
+    for (let i = 0; i < jobs.length; i += 1) {
+      if (jobs.length > 1) setStatus(`istek ${i + 1}/${jobs.length} işleniyor…`);
+      const job = await poll(jobs[i]);
+      seconds += job.seconds || 0;
+      count += (job.files || []).length;
+    }
+    state.jobId = null;
+    await loadGallery();
+    await loadMeta();
+    setStatus(`${seconds.toFixed(1)} saniyede hazır · ${count} görsel`, "ok");
+  } catch (e) {
+    setStatus(e.message, "err");
+    toast(e.message, "err", 6000);
+    if (e.detail) console.error(e.detail);
+  } finally {
+    setBusy(false);
+    render();
+  }
+});
+
+document.addEventListener("keydown", (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+    if (ev.target && ev.target.closest && ev.target.closest("#acct")) return;
+    ev.preventDefault();
+    $("form").requestSubmit();
+  }
+});
+
+/* -------------------------------------------------------------- hesaplar */
+
+let acctLogin = null;   // {state, timer}
+
+async function api(path, opts) {
+  const res = await fetch(path, { cache: "no-store", ...opts });
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (!res.ok) throw new Error((data && data.error) || `${res.status} ${res.statusText}`);
+  return data;
+}
+
+function leftLabel(seconds) {
+  if (seconds == null) return "süre bilinmiyor";
+  if (seconds <= 0) return "süresi doldu";
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} dk kaldı`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)} sa kaldı`;
+  return `${Math.round(seconds / 86400)} gün kaldı`;
+}
+
+function acctRow(acc) {
+  const row = document.createElement("div");
+  row.className = "acct-row" + (acc.active ? " on" : "");
+
+  const who = document.createElement("div");
+  who.className = "who";
+  const title = document.createElement("b");
+  title.textContent = acc.label || "Hesap";
+  who.append(title);
+  if (acc.email) {
+    const sub = document.createElement("span");
+    sub.textContent = acc.email;
+    who.append(sub);
+  }
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const tag = (text, kind) => {
+    const t = document.createElement("span");
+    t.className = "tag" + (kind ? " " + kind : "");
+    t.textContent = text;
+    return t;
+  };
+  if (acc.plan) meta.append(tag(acc.plan));
+  const timeKind = acc.expires_in == null ? "" :
+    acc.expires_in <= 0 ? "bad" : acc.expires_in < 3600 ? "warn" : "ok";
+  meta.append(tag(leftLabel(acc.expires_in), timeKind));
+  if (acc.account) meta.append(tag("hesap " + acc.account));
+  if (acc.has_refresh) meta.append(tag("otomatik yenileme"));
+  who.append(meta);
+
+  const ops = document.createElement("div");
+  ops.className = "ops";
+  if (!acc.active) {
+    const use = document.createElement("button");
+    use.className = "tbtn";
+    use.type = "button";
+    use.textContent = "Kullan";
+    use.addEventListener("click", async () => {
+      try { await api(`/api/auth/accounts/${encodeURIComponent(acc.id)}/activate`, { method: "POST" }); }
+      catch (e) { return toast(e.message, "err"); }
+      toast(`${acc.label} etkinleştirildi`, "ok");
+      await refreshAccounts();
+      loadMeta();
+    });
+    ops.append(use);
+  } else {
+    const renew = document.createElement("button");
+    renew.className = "tbtn";
+    renew.type = "button";
+    renew.textContent = "Şimdi yenile";
+    renew.addEventListener("click", async () => {
+      renew.disabled = true;
+      try { await api(`/api/auth/accounts/${encodeURIComponent(acc.id)}/refresh`, { method: "POST" }); }
+      catch (e) { toast(e.message, "err"); }
+      await refreshAccounts();
+      loadMeta();
+    });
+    ops.append(renew);
+    if (acc.id !== "codex") {
+      const del = document.createElement("button");
+      del.className = "tbtn";
+      del.type = "button";
+      del.textContent = "Sil";
+      let armed = false;
+      del.addEventListener("click", async () => {
+        if (!armed) { armed = true; del.textContent = "Emin misin?"; setTimeout(() => { armed = false; del.textContent = "Sil"; }, 2600); return; }
+        try { await api(`/api/auth/accounts/${encodeURIComponent(acc.id)}`, { method: "DELETE" }); }
+        catch (e) { return toast(e.message, "err"); }
+        await refreshAccounts();
+        loadMeta();
+      });
+      ops.append(del);
+    }
+  }
+  row.append(who, ops);
+  return row;
+}
+
+async function refreshAccounts() {
+  const list = $("acct-list");
+  try {
+    const data = await api("/api/auth/accounts");
+    list.replaceChildren();
+    const accounts = data.accounts || [];
+    if (!accounts.length) {
+      const empty = document.createElement("div");
+      empty.className = "acct-empty";
+      empty.textContent = "Kayıtlı hesap yok. Aşağıdan giriş yap ya da auth.json yapıştır.";
+      list.append(empty);
+      return;
+    }
+    for (const acc of accounts) list.append(acctRow(acc));
+  } catch (e) {
+    list.replaceChildren();
+    const empty = document.createElement("div");
+    empty.className = "acct-empty";
+    empty.textContent = "Hesaplar yüklenemedi: " + e.message;
+    list.append(empty);
+  }
+}
+
+function openAccounts() {
+  $("acct").classList.add("open");
+  refreshAccounts();
+}
+
+function closeAccounts() {
+  $("acct").classList.remove("open");
+  if (acctLogin) { clearInterval(acctLogin.timer); acctLogin = null; }
+  $("acct-url").classList.remove("show");
+}
+
+async function startAcctLogin() {
+  const btn = $("acct-login");
+  btn.disabled = true;
+  btn.textContent = "Tarayıcı açılıyor…";
+  try {
+    const data = await api("/api/auth/login", { method: "POST" });
+    $("acct-url-text").textContent = data.url;
+    $("acct-url").classList.add("show");
+    btn.textContent = "Giriş bekleniyor…";
+    $("acct-login-note").textContent = "Tarayıcıda giriş yapmayı bitirince bu pencere kendiliğinden güncellenir.";
+    if (data.browser === false) {
+      $("acct-login-note").textContent = "Tarayıcı açılamadı — aşağıdaki bağlantıyı kopyalayıp bu makinedeki tarayıcıya yapıştır.";
+      toast("Tarayıcı açılamadı; bağlantıyı kopyala.", "err", 6000);
+    }
+    acctLogin = { state: data.state, timer: setInterval(pollAcctLogin, 1500) };
+  } catch (e) {
+    toast(e.message, "err");
+    btn.disabled = false;
+    btn.textContent = "Tarayıcıyla giriş yap";
+  }
+}
+
+async function pollAcctLogin() {
+  if (!acctLogin) return;
+  let st;
+  try { st = await api(`/api/auth/login/${acctLogin.state}`); }
+  catch (_) { return; }
+  if (st.status === "done") {
+    clearInterval(acctLogin.timer); acctLogin = null;
+    resetLoginBtn();
+    $("acct-url").classList.remove("show");
+    $("acct-login-note").textContent = "Tarayıcı açılmazsa bağlantıyı kopyalayıp bu makinedeki tarayıcıya yapıştır.";
+    toast("Giriş tamamlandı — hesap eklendi", "ok");
+    await refreshAccounts();
+    loadMeta();
+  } else if (st.status === "error" || st.status === "unknown") {
+    clearInterval(acctLogin.timer); acctLogin = null;
+    resetLoginBtn();
+    toast(st.error || "Giriş tamamlanmadı", "err", 6000);
+  }
+}
+
+function resetLoginBtn() {
+  const btn = $("acct-login");
+  btn.disabled = false;
+  btn.textContent = "Tarayıcıyla giriş yap";
+}
+
+async function importAccount() {
+  const text = $("acct-json").value.trim();
+  if (!text) return toast("auth.json içeriği boş", "err");
+  const btn = $("acct-import");
+  btn.disabled = true;
+  try {
+    const data = await api("/api/auth/accounts/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auth: text, label: $("acct-label").value.trim() || null }),
+    });
+    $("acct-json").value = "";
+    $("acct-label").value = "";
+    toast("Hesap eklendi" + (data.label ? ": " + data.label : ""), "ok");
+    await refreshAccounts();
+    loadMeta();
+  } catch (e) {
+    toast(e.message, "err", 6000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$("auth-pill").addEventListener("click", openAccounts);
+$("auth-pill").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openAccounts(); }
+});
+$("auth-pill").setAttribute("tabindex", "0");
+$("auth-pill").setAttribute("role", "button");
+$("acct-close").addEventListener("click", closeAccounts);
+$("acct").addEventListener("click", (ev) => { if (ev.target === $("acct")) closeAccounts(); });
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && $("acct").classList.contains("open") && !$("lb").classList.contains("open")) closeAccounts();
+});
+$("acct-login").addEventListener("click", startAcctLogin);
+$("acct-import").addEventListener("click", importAccount);
+$("acct-url-copy").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("acct-url-text").textContent);
+    toast("Bağlantı kopyalandı", "ok", 1800);
+  } catch (_) {
+    toast("Kopyalanamadı; bağlantıyı seçip elle kopyala", "err");
+  }
+});
+
+/* ---------------------------------------------------------------- açılış */
+
+(async function boot() {
+  renderRefs();
+  syncFormat();
+  await Promise.all([loadMeta(), loadGallery()]);
+  syncFromHash();
+  $("prompt").focus();
+  setInterval(loadMeta, 60_000);
+})();
+</script>
+</body>
+</html>

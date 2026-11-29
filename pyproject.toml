@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openmcp"
+version = "2.0.0"
+description = "ChatGPT/Codex yetenekleri: MCP sunucusu, web arayüzü, OpenAI/Anthropic uyumlu proxy ve CLI"
+requires-python = ">=3.11"
+dependencies = ["websockets>=15"]
+
+[project.scripts]
+openmcp = "openmcp.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["openmcp*"]
+
+[tool.setuptools.package-data]
+"openmcp.web" = ["static/*.html"]
