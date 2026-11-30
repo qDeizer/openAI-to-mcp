@@ -11,6 +11,8 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
+from collections import Counter
 from collections.abc import Callable
 
 from openmcp.realtime.upstream import RealtimeUpstream
@@ -27,6 +29,11 @@ ASSISTANT_TOOL = {
 }
 
 Delegate = Callable[[str, str], str]   # (istek, oturum) -> sesli okunacak sonuç
+
+# Teşhis: oturum sonunda sayılır (kesilme = asistanın sözü yarıda kaldı).
+_WATCHED = {"input_audio_buffer.speech_started": "konuşma", "conversation.item.truncated": "kesilme",
+            "response.done": "yanıt", "response.function_call_arguments.done": "araç",
+            "error": "hata"}
 
 
 def history_items(history: list | None) -> list[dict]:
@@ -55,18 +62,27 @@ class SidebandAgent:
                          name=f"sideband-{call_id[-8:]}").start()
 
     def _run(self, call_id: str, history: list | None, account: str | None) -> None:
+        stats: Counter = Counter()
+        started = time.monotonic()
         try:
             with self._up.connect(f"call_id={call_id}", account) as ws:
                 for item in history_items(history):
                     ws.send(json.dumps({"type": "conversation.item.create", "item": item}))
                 for raw in ws:
                     event = json.loads(raw)
-                    if (event.get("type") == "response.function_call_arguments.done"
+                    kind = event.get("type", "")
+                    if kind in _WATCHED:
+                        stats[_WATCHED[kind]] += 1
+                    if kind == "error":
+                        log.info("sideband %s hata: %s", call_id[-8:], str(event.get("error"))[:200])
+                    if (kind == "response.function_call_arguments.done"
                             and event.get("name") == ASSISTANT_TOOL["name"]):
                         threading.Thread(target=self._answer, args=(ws, call_id, event),
                                          daemon=True).start()
         except Exception as exc:  # çağrı kapanınca kanal da kapanır; olağan
-            log.info("sideband %s kapandı: %s", call_id, exc)
+            log.debug("sideband %s kanal: %s", call_id, exc)
+        log.info("sesli oturum %s bitti: %d sn, %s", call_id[-8:], int(time.monotonic() - started),
+                 ", ".join(f"{k}={v}" for k, v in sorted(stats.items())) or "olay yok")
 
     def _answer(self, ws, call_id: str, event: dict) -> None:
         try:

@@ -36,6 +36,12 @@ LIVE_VOICES = ("marin", "cedar", "quartz", "ripple", "vesper", "willow", "stone"
 REALTIME_MODEL = "gpt-realtime"
 REALTIME_VOICES = ("alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar")
 TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
+# Telefon hoparlörden çalarken asistanın kendi sesi mikrofona dönüp server_vad'i tetikliyor ve
+# yanıtı yarıda kesiyordu (mobil Hermes, 2026-11-30). semantic_vad + düşük istek, cümle bitmeden
+# söz almaz; far_field gürültü azaltma hoparlör yankısını bastırır.
+VOICE_INPUT = {"noise_reduction": {"type": "far_field"},
+               "turn_detection": {"type": "semantic_vad", "eagerness": "low",
+                                  "create_response": True, "interrupt_response": True}}
 DEFAULT_INSTRUCTIONS = ("Kısa, doğal ve sıcak konuş; kullanıcının dilinde yanıt ver. Bilgi, "
                         "araştırma, hesap ya da bir işlem gerektiren her isteği backend'e devret; "
                         "sonucu beklerken kısaca kontrol ettiğini söyle, tahmin yürütme.")
@@ -121,7 +127,7 @@ class VoiceSessions:
         voice = voice if voice in REALTIME_VOICES else DEFAULT_LIVE_VOICE
         session = {"type": "realtime", "model": model or REALTIME_MODEL,
                    "instructions": instructions + _TOOL_POLICY,
-                   "audio": {"input": {"transcription": {"model": TRANSCRIBE_MODEL}},
+                   "audio": {"input": {"transcription": {"model": TRANSCRIBE_MODEL}, **VOICE_INPUT},
                              "output": {"voice": voice}},
                    "tools": [ASSISTANT_TOOL], "tool_choice": "auto"}
         boundary = "openmcp" + uuid.uuid4().hex
