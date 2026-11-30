@@ -1,6 +1,6 @@
 """OpenAI ve Anthropic uyumlu API: Codex modellerini ve medya yeteneklerini harness'lere açar.
 
-    GET  /v1/models                    model listesi
+    GET  /v1/models[/info|/{id}/settings]  model listesi, yetenekler, ayarlar (proxy.models)
     POST /v1/chat/completions          OpenAI Chat Completions (akış, araçlar, görsel/dosya,
                                        reasoning_effort, max_tokens, response_format, web_search)
     POST /v1/responses                 Responses biçimi (ham geçiş)
@@ -20,7 +20,7 @@ import uuid
 from openmcp.codex.events import Completed, TextDelta, ToolCallReady
 from openmcp.codex.models import resolve_model
 from openmcp.container import Container
-from openmcp.proxy import account, anthropic, media, openai_chat, realtime, search
+from openmcp.proxy import account, anthropic, media, models, openai_chat, realtime, search
 from openmcp.proxy.common import prime, sse
 from openmcp.web.http_app import Request, Response, Router, Stream
 
@@ -37,12 +37,6 @@ def api_error(status: int, message: str) -> Response:
 def register_chat(c: Container):
     def events(request: dict):
         return c.responses.stream(request, timeout=TIMEOUT)
-
-    def models(r: Request) -> Response:
-        now = int(time.time())
-        return Response.json({"object": "list", "data": [
-            {"id": m, "object": "model", "created": now, "owned_by": "openai"}
-            for m in c.models.advertised()]})
 
     def chat_completions(r: Request) -> Response | Stream:
         body = r.json()
@@ -73,7 +67,6 @@ def register_chat(c: Container):
     def register_routes(router: Router) -> None:
         router.add("GET", "/health", lambda r: Response.json({"ok": True}))
         for prefix in ("/v1", ""):
-            router.add("GET", f"{prefix}/models", models)
             router.add("POST", f"{prefix}/chat/completions", chat_completions)
             router.add("POST", f"{prefix}/responses", responses)
             router.add("POST", f"{prefix}/messages", messages)
@@ -85,7 +78,7 @@ def register_chat(c: Container):
 def build_router(c: Container, guard=None) -> Router:
     """Yalnız API rotaları (OpenAI/Anthropic biçimli hatalar)."""
     router = Router(api_error, guard)
-    for module in (media, search, realtime, account):
+    for module in (models, media, search, realtime, account):
         router.include(module.register(c))
     return router.include(register_chat(c))
 

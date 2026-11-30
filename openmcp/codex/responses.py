@@ -430,8 +430,10 @@ def _model_effort(request: dict) -> tuple[str, str]:
 
 class ResponsesClient:
     def __init__(self, auth: AuthService, env: CodexEnvironment, session_ids: SessionIds,
-                 telemetry: "TelemetryTracker | None" = None):
+                 telemetry: "TelemetryTracker | None" = None,
+                 policy: "Callable[[dict], dict] | None" = None):
         self._auth = auth
+        self._policy = policy   # model ayarları (effort, limit, izinler); tek uygulama noktası
         self._session_ids = session_ids
         self._telemetry = telemetry
         self._conversations: OrderedDict[str, str] = OrderedDict()
@@ -495,6 +497,8 @@ class ResponsesClient:
             order = ["sse"] if _has_hosted_tools(request) else ["ws", "sse"]
         else:
             order = [transport]
+        if self._policy:
+            request = self._policy(request)
         request = self._normalize(request)
         session_id = self._conversation_id(request, account)
         request.setdefault("prompt_cache_key", session_id)   # kayıttaki gibi: anahtar = oturum

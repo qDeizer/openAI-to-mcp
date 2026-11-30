@@ -249,7 +249,7 @@ def make_handler(router: Router, *, cors: bool = False, max_body: int = 160 * 10
             if cors:
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Headers", "*")
-                self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
                 self.send_header("Access-Control-Allow-Private-Network", "true")
                 self.send_header("Access-Control-Expose-Headers", "*")
 
@@ -289,7 +289,7 @@ def make_handler(router: Router, *, cors: bool = False, max_body: int = 160 * 10
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        do_GET = do_POST = do_DELETE = do_HEAD = _handle
+        do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = _handle
 
     return RequestHandler
 

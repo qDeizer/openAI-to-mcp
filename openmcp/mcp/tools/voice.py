@@ -10,9 +10,11 @@ döndürür → ses istemci↔OpenAI arasında akar.
 """
 from __future__ import annotations
 
+from openmcp.audio import codec
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
-from openmcp.mcp.protocol import Tool, schema
+from openmcp.mcp.protocol import Tool, ToolResult, schema
+from openmcp.mcp.tools.media import _audio_source
 from openmcp.realtime.live import (DEFAULT_INSTRUCTIONS, DEFAULT_LIVE_MODEL, DEFAULT_LIVE_VOICE,
                                    LIVE_VOICES, REALTIME_VOICES)
 
@@ -44,7 +46,35 @@ def tools(c: Container) -> list[Tool]:
             request, session=str(args.get("session") or "default"),
             context=str(args.get("context") or ""), model=args.get("model"))}
 
+    def realtime(args: dict) -> ToolResult:
+        audio = None
+        if args.get("audio"):
+            data, name = _audio_source(str(args["audio"]))
+            audio = codec.to_pcm(data, name)[0]
+        result = c.realtime_turn.run(text=args.get("text"), audio_pcm=audio,
+                                     instructions=args.get("instructions"), voice=args.get("voice"),
+                                     tools=args.get("tools"), items=args.get("items"),
+                                     output=args.get("output") or "text",
+                                     model=args.get("model") or "gpt-realtime")
+        wav = result.pop("audio_wav", None)
+        out = ToolResult.json(result)
+        return out.binary("audio", wav, "audio/wav") if wav else out
+
     return [
+        Tool("realtime", "Realtime modelle tek tur (istek/yanıt): metin ya da ses girdisi, isteğe "
+             "bağlı araçlar. Model araç çağırırsa `function_calls` döner; sonuçları "
+             "{type: function_call_output, call_id, output} olarak dönen `items`'a ekleyip yeniden "
+             "çağır. `output: audio` sesi de döndürür.",
+             schema({"text": {"type": "string"},
+                     "audio": {"type": "string", "description": "Ses: yol, data URL ya da base64"},
+                     "instructions": {"type": "string"},
+                     "tools": {"type": "array", "items": {"type": "object"},
+                               "description": "[{name, description, parameters}]"},
+                     "items": {"type": "array", "items": {"type": "object"},
+                               "description": "Önceki turun `items`'ı + function_call_output'lar"},
+                     "output": {"type": "string", "enum": ["text", "audio"], "default": "text"},
+                     "voice": {"type": "string"}, "model": {"type": "string"}}),
+             realtime),
         Tool("voice_session", "Canlı sesli oturum açar: WebRTC SDP offer → answer. Varsayılan "
              "`realtime` modunda araç işleri sunucuda yapılır; `live` modunda istemci "
              "`voice_delegate` ile yapar.",

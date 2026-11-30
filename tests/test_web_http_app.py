@@ -158,6 +158,6 @@ class HttpHandlerTests(unittest.TestCase):
         _, headers, body = _exchange(self.router, b"OPTIONS /echo HTTP/1.1\r\n\r\n", cors=True)
         self.assertEqual(headers[0], b"HTTP/1.1 204 No Content")
         self.assertIn(b"Access-Control-Allow-Origin: *", headers)
-        self.assertIn(b"Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS", headers)
+        self.assertIn(b"Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS", headers)
         self.assertIn(b"Content-Length: 0", headers)
         self.assertEqual(body, b"")

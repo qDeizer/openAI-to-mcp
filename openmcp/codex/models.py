@@ -53,6 +53,7 @@ class ModelCatalog:
     def __init__(self, auth: AuthService):
         self._auth = auth
         self._items: list[str] = []
+        self._entries: dict[str, dict] = {}
         self._fetched = 0.0
         self._lock = threading.Lock()
 
@@ -60,17 +61,23 @@ class ModelCatalog:
         with self._lock:
             if force or not self._items or time.time() - self._fetched > CATALOG_TTL:
                 try:
-                    self._items = self._fetch()
+                    self._entries = self._fetch()
+                    self._items = list(self._entries)
                     self._fetched = time.time()
                 except OpenMCPError:
                     pass
             return list(self._items or FALLBACK_MODELS)
 
+    def entry(self, slug: str) -> dict | None:
+        """Katalogdaki tam kayıt (girdi türleri, effort seviyeleri, bağlam penceresi…)."""
+        self.models()
+        return self._entries.get(slug)
+
     def advertised(self) -> list[str]:
         """İstemcilere gösterilecek adlar: katalog + web takma adları (tekrarsız)."""
         return list(dict.fromkeys([*self.models(), *WEB_TO_CODEX]))
 
-    def _fetch(self) -> list[str]:
+    def _fetch(self) -> dict[str, dict]:
         creds = self._auth.credentials()
         # Kayıttaki sıra: version, yetki, hesap, originator, user-agent, accept, encoding, cookie, host
         headers = [("version", CODEX_VERSION), *creds.auth_headers(),
@@ -84,8 +91,9 @@ class ModelCatalog:
             raise OpenMCPError(f"model kataloğu alınamadı (HTTP {resp.status})")
         data = resp.json()
         items = data.get("models") or data.get("data") or []
-        slugs = [m.get("slug") or m.get("id") for m in items if isinstance(m, dict)]
-        slugs = [s for s in slugs if s]
-        if not slugs:
+        entries = {m.get("slug") or m.get("id"): {k: v for k, v in m.items()
+                                                  if k not in ("base_instructions", "model_messages")}
+                   for m in items if isinstance(m, dict) and (m.get("slug") or m.get("id"))}
+        if not entries:
             raise OpenMCPError("model kataloğu boş")
-        return slugs
+        return entries

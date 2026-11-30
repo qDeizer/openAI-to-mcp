@@ -6,8 +6,9 @@ from openmcp.codex.responses import TRANSPORTS
 from openmcp.config import DEFAULT_CHAT_MODEL
 from openmcp.container import Container
 from openmcp.mcp.protocol import Tool, schema
+from openmcp.proxy.models import llm_info
 
-EFFORTS = ["low", "medium", "high", "xhigh"]
+EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 ACCOUNT = {"type": "string", "description": "Hesap kimliği (account_status). Boşsa etkin hesap."}
 
 
@@ -29,6 +30,14 @@ def tools(c: Container) -> list[Tool]:
         if args.get("model"):
             kwargs["model"] = args["model"]
         return c.chat.search(args["query"], **kwargs)
+
+    def model_settings(args: dict) -> dict:
+        action = args.get("action") or "get"
+        if action == "set":
+            return c.model_settings.update(args["model"], args.get("changes") or {})
+        if action == "reset":
+            return c.model_settings.reset(args["model"])
+        return c.model_settings.spec(args["model"])
 
     def agent(args: dict) -> dict:
         result = c.agent.run(args["prompt"], cwd=args.get("cwd"), model=args.get("model"),
@@ -75,7 +84,16 @@ def tools(c: Container) -> list[Tool]:
              "yenilenme zamanı, kredi ve tek satır özet.",
              schema({"account": ACCOUNT, "fresh": {"type": "boolean", "default": False}}),
              lambda args: c.usage.usage(args.get("account"), fresh=bool(args.get("fresh")))),
-        Tool("models", "Kullanılabilir sohbet modelleri (canlı katalog + web takma adları).",
-             schema({}),
-             lambda args: {"models": c.models.advertised()}),
+        Tool("models", "Modeller ve yetenekleri: vision, dosya, araç, effort seviyeleri, bağlam "
+             "penceresi, çıktı sınırı (9router `models/info` biçimi).",
+             schema({"model": {"type": "string", "description": "Boşsa hepsi"}}),
+             lambda args: llm_info(c.model_settings.spec(args["model"])) if args.get("model")
+             else {"models": [llm_info(s) for s in c.model_settings.all()]}),
+        Tool("model_settings", "Model ayarlarını okur/değiştirir/sıfırlar. `changes`: enabled, "
+             "default_effort, efforts, max_output_tokens, context_window, default_verbosity, "
+             "vision, files, tools, web_search, parallel_tool_calls, display_name.",
+             schema({"model": {"type": "string"},
+                     "action": {"type": "string", "enum": ["get", "set", "reset"], "default": "get"},
+                     "changes": {"type": "object"}}, ["model"]),
+             model_settings),
     ]

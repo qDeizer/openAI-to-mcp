@@ -259,6 +259,92 @@ class RealtimeVoiceTests(unittest.TestCase):
         self.assertEqual(ASSISTANT_TOOL["parameters"]["required"], ["request"])
 
 
+class ModelSettingsTests(unittest.TestCase):
+    ENTRY = {"slug": "m1", "display_name": "M1", "input_modalities": ["text"],
+             "default_reasoning_level": "low", "context_window": 1000, "default_verbosity": "low",
+             "support_verbosity": True, "supports_parallel_tool_calls": False,
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}]}
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from openmcp.codex.model_settings import ModelSettings
+        self.tmp = tempfile.TemporaryDirectory()
+        catalog = Mock()
+        catalog.entry.side_effect = lambda slug: self.ENTRY if slug == "m1" else None
+        catalog.models.return_value = ["m1"]
+        self.settings = ModelSettings(catalog, Path(self.tmp.name) / "s.json")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _req(self, **extra):
+        return {"model": "m1", "input": [{"type": "message", "role": "user",
+                                          "content": [{"type": "input_text", "text": "x"}]}], **extra}
+
+    def test_catalog_defaults_and_effort_clamping(self):
+        spec = self.settings.spec("m1")
+        self.assertEqual((spec["vision"], spec["efforts"], spec["context_window"]),
+                         (False, ["low", "medium", "high"], 1000))
+        self.assertEqual(self.settings.apply(self._req())["reasoning"]["effort"], "low")
+        self.assertEqual(self.settings.apply(self._req(reasoning={"effort": "ultra"}))["reasoning"]["effort"], "high")
+        self.assertEqual(self.settings.apply(self._req())["text"], {"verbosity": "low"})
+
+    def test_overrides_persist_and_enforce(self):
+        self.settings.update("m1", {"max_output_tokens": 100, "default_effort": "medium", "vision": True})
+        out = self.settings.apply(self._req(max_output_tokens=5000))
+        self.assertEqual((out["max_output_tokens"], out["reasoning"]["effort"]), (100, "medium"))
+        self.settings.update("m1", {"files": False, "enabled": True})
+        file_req = self._req()
+        file_req["input"][0]["content"].append({"type": "input_file", "file_data": "x"})
+        with self.assertRaises(InvalidInput):
+            self.settings.apply(file_req)
+        self.assertEqual(self.settings.reset("m1")["max_output_tokens"], None)
+
+    def test_vision_disabled_model_rejects_images_and_disabled_model_rejected(self):
+        req = self._req()
+        req["input"][0]["content"].append({"type": "input_image", "image_url": "data:"})
+        with self.assertRaises(InvalidInput):
+            self.settings.apply(req)
+        self.settings.update("m1", {"enabled": False})
+        with self.assertRaises(InvalidInput):
+            self.settings.apply(self._req())
+        self.assertEqual(self.settings.all(include_disabled=False), [])
+
+    def test_invalid_changes_rejected(self):
+        for changes in ({"nope": 1}, {"default_effort": "turbo"}, {"max_output_tokens": -1},
+                        {"vision": "yes"}):
+            with self.assertRaises(InvalidInput):
+                self.settings.update("m1", changes)
+
+    def test_unknown_model_is_not_restricted(self):
+        out = self.settings.apply({"model": "other", "input": [], "reasoning": {"effort": "ultra"}})
+        self.assertEqual(out["reasoning"]["effort"], "ultra")
+
+    def test_llm_info_shape(self):
+        from openmcp.proxy.models import llm_info
+        info = llm_info(self.settings.spec("m1"))
+        self.assertEqual((info["kind"], info["endpoint"], info["capabilities"]["vision"]),
+                         ("llm", "/v1/chat/completions", False))
+        self.assertEqual(info["params"]["reasoning_effort"]["default"], "low")
+
+
+class RealtimeTurnTests(unittest.TestCase):
+    def test_tool_and_replay_helpers(self):
+        from openmcp.realtime.turn import _replayable, _tool
+        self.assertEqual(_tool({"type": "function", "function": {"name": "f"}})["name"], "f")
+        with self.assertRaises(InvalidInput):
+            _tool({"description": "isimsiz"})
+        self.assertEqual(_replayable({"type": "function_call", "call_id": "c", "name": "f"})["arguments"], "{}")
+        self.assertEqual(_replayable({"type": "message", "content": [{"transcript": "t"}]})["content"],
+                         [{"type": "output_text", "text": "t"}])
+
+    def test_run_requires_input(self):
+        from openmcp.realtime.turn import RealtimeTurn
+        with self.assertRaises(InvalidInput):
+            RealtimeTurn(Mock()).run()
+
+
 class UsageTests(unittest.TestCase):
     def test_summary_and_remaining_percent(self):
         usage = parse_usage({"plan_type": "plus", "rate_limit": {

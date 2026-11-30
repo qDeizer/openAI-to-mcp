@@ -13,6 +13,7 @@ from openmcp.auth import AccountStore, AuthService, DeviceStore, LoginManager
 from openmcp.codex.chat import ChatService
 from openmcp.codex.cli import CodexAgent
 from openmcp.codex.environment import CodexEnvironment, SessionIds
+from openmcp.codex.model_settings import ModelSettings
 from openmcp.codex.models import ModelCatalog
 from openmcp.codex.responses import ResponsesClient
 from openmcp.codex.tracker import TelemetryTracker
@@ -24,6 +25,7 @@ from openmcp.images.service import ImageService
 from openmcp.realtime.live import VoiceSessions
 from openmcp.realtime.relay import RealtimeRelay
 from openmcp.realtime.sideband import SidebandAgent
+from openmcp.realtime.turn import RealtimeTurn
 from openmcp.realtime.upstream import RealtimeUpstream
 from openmcp.voice.delegation import DelegationRunner
 
@@ -88,7 +90,8 @@ class Container:
     @cached_property
     def responses(self) -> ResponsesClient:
         return ResponsesClient(self.auth, self.environment,
-                               SessionIds(self.settings.session_ids), telemetry=self.telemetry)
+                               SessionIds(self.settings.session_ids), telemetry=self.telemetry,
+                               policy=self.model_settings.apply)
 
     @cached_property
     def chat(self) -> ChatService:
@@ -97,6 +100,10 @@ class Container:
     @cached_property
     def models(self) -> ModelCatalog:
         return ModelCatalog(self.auth)
+
+    @cached_property
+    def model_settings(self) -> ModelSettings:
+        return ModelSettings(self.models, self.settings.data_dir / "model_settings.json")
 
     @cached_property
     def usage(self) -> UsageService:
@@ -130,6 +137,10 @@ class Container:
         agent = SidebandAgent(self.realtime,
                               lambda request, session: self.delegation.run(request, session=session))
         return VoiceSessions(self.realtime, agent)
+
+    @cached_property
+    def realtime_turn(self) -> RealtimeTurn:
+        return RealtimeTurn(self.realtime)
 
     @cached_property
     def relay(self) -> RealtimeRelay:

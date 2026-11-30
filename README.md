@@ -34,19 +34,34 @@ protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 | Yetenek | API (OpenAI/9router biçimi) | MCP aracı |
 | --- | --- | --- |
 | Sohbet (akış, araç çağrısı, görsel/dosya girdisi, `reasoning_effort`, `max_tokens`, `response_format` json_schema, `verbosity`, `reasoning_content`, kaynaklar) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | `chat` |
-| Model listesi | `GET /v1/models` | `models` |
+| Modeller, yetenekler, ayarlar (vision, dosya, araç, effort seviyeleri, varsayılan effort, çıktı sınırı, bağlam, verbosity, aç/kapa) | `GET /v1/models`, `/v1/models/info` (9router), `GET\|PUT\|DELETE /v1/models/{id}/settings` | `models`, `model_settings` |
 | Hızlı web araması | `POST /v1/search` (9router: `results[] + answer`) | `web_search` |
 | Derin araştırma (kaynakçalı rapor, SSE akışı) | `POST /v1/research` (`stream: true`) | `research` |
 | Görsel üret / düzenle / GIF | `POST /v1/images/generations`, `/v1/images/edits` | `generate_image`, `edit_image`, `animate_image` |
 | Galeri | `GET /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
 | TTS | `POST /v1/audio/speech` (wav, pcm, mp3, opus, aac, flac) | `speak` |
 | STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` |
-| Realtime (GA, araç çağrısı, VAD) | `WS /v1/realtime?model=gpt-realtime` | — (kalıcı soket MCP'ye uymaz) |
+| Realtime (GA, araç çağrısı, VAD) | `WS /v1/realtime?model=gpt-realtime` (kalıcı soket) | — |
+| Realtime tek tur (metin/ses + araçlar, araç döngüsü `items` ile) | `POST /v1/realtime/turn` | `realtime` |
 | Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
 | Canlı sesli oturum (ses + LLM + araçlar) | `POST /v1/live/sessions`, web `/voice` | `voice_session` (realtime \| live), `voice_delegate`, `voices` |
 | Kalan kullanım | `GET /v1/usage`, `GET /v1/key/status` (9router) | `usage` |
 | Codex ajanı | `POST /v1/agent` | `agent` |
 | Hesaplar | `GET /v1/accounts`, `POST /v1/accounts/{id}/activate\|refresh` | `account_status`, `use_account`, `refresh_account`, `login`, `login_status`, `import_account`, `remove_account` |
+
+## Model ayarları
+
+Varsayılanlar Codex kataloğundan gelir (girdi türleri → vision, desteklenen effort seviyeleri
+ve varsayılanı, bağlam penceresi, paralel araç, verbosity). `data/model_settings.json`'da
+model başına geçersiz kılınır (`PUT /v1/models/{id}/settings` ya da MCP `model_settings`).
+Ayarlar her isteğe tek noktada (`ResponsesClient` politikası) uygulanır; API, MCP ve sesli
+devirler aynı kuralları görür: effort yoksa varsayılan, izinsiz effort en yakın izinliye
+çekilir, `max_output_tokens` sınırlanır, kapalı vision/dosya/araç isteği 400 döner, kapalı
+model listelenmez.
+
+```bash
+curl -X PUT localhost:8788/v1/models/gpt-6-luna/settings -d '{"default_effort":"low","max_output_tokens":2000,"vision":false}'
+```
 
 ## Canlı ses + LLM aynı sohbette (ChatGPT sesli modu gibi)
 
@@ -145,14 +160,15 @@ openmcp/
   transport/   başlık sırasını koruyan HTTPS istemcisi, istemci kimlik profilleri
   auth/        AccountStore (kalıcılık) · OAuthClient (ağ) · AuthService (politika) · LoginManager (PKCE)
   codex/       ResponsesClient (WS/SSE taşıma stratejileri + ortak olay ayrıştırıcı),
-               ChatService (sohbet, web araması, araştırma), ModelCatalog, UsageService, CodexAgent
+               ChatService (sohbet, web araması, araştırma), ModelCatalog, ModelSettings, UsageService, CodexAgent
   images/      raster (PNG/palet), gif (sprite sheet→GIF), client (uç zarfı), gallery, service
   audio/       realtime (TTS/STT), codec (her biçim ↔ PCM16, ffmpeg)
-  realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (oturumlar), sideband (sunucu devretmesi), relay (WS)
+  realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (oturumlar), sideband (sunucu devretmesi),
+               relay (WS), turn (tek tur realtime, MCP)
   voice/       DelegationRunner (sesli devirleri LLM'e yaptırır, web araması açık)
   mcp/         protocol (araçtan bağımsız JSON-RPC), http (Streamable HTTP), tools/<grup>.py, server
   web/         http_app (yönlendirici, akış, WebSocket, multipart), websocket, routes, static/
-  proxy/       openai_chat, anthropic (çevirmenler), media, search, realtime, account, server
+  proxy/       openai_chat, anthropic (çevirmenler), models, media, search, realtime, account, server
   server.py    birleşik sunucu: API + MCP + web tek portta (Mux, ApiKeyGuard)
 ```
 
@@ -168,7 +184,7 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-271 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+279 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
 OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
 çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 
