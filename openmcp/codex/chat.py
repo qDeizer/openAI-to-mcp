@@ -39,8 +39,12 @@ class ChatService:
              model: str = DEFAULT_CHAT_MODEL, effort: str | None = None,
              history: Iterable[dict] | None = None, tools: list | None = None,
              transport: str = "auto", timeout: float = 300,
-             on_delta: Callable[[str], None] | None = None) -> dict:
-        """Tek tur sohbet. Dönen `history` bir sonraki çağrıya verilerek bağlam sürdürülür."""
+             on_delta: Callable[[str], None] | None = None,
+             attachments: list[dict] | None = None, max_output_tokens: int | None = None,
+             text: dict | None = None) -> dict:
+        """Tek tur sohbet. Dönen `history` bir sonraki çağrıya verilerek bağlam sürdürülür.
+        `attachments`: Responses içerik parçaları (input_image / input_file); `text`: format,
+        verbosity (Responses `text` alanı)."""
         if not prompt or not prompt.strip():
             raise InvalidInput("`prompt` boş olamaz")
         history = list(history or [])
@@ -50,15 +54,24 @@ class ChatService:
             "instructions": system,
             "input": [message(str(t.get("text", "")),
                               "assistant" if t.get("role") == "assistant" else "user")
-                      for t in history] + [message(prompt)],
+                      for t in history] + [_with_parts(message(prompt), attachments)],
             "reasoning": {"effort": effort} if effort else None,
             "tools": tools or None,
+            "max_output_tokens": max_output_tokens,
+            "text": text,
         }
         result: ChatResult = self._responses.complete(request, account=account, transport=transport,
                                                       timeout=timeout, on_delta=on_delta)
         return {**result.to_dict(), "model": resolved,
                 "history": history + [{"role": "user", "text": prompt},
                                       {"role": "assistant", "text": result.text}]}
+
+    def translate(self, text: str, language: str = "English") -> str:
+        """Metni hedef dile çevirir (STT `translations` ve MCP `listen translate` ortak yolu)."""
+        if not text.strip():
+            return text
+        return self.chat(text, system=f"Translate the user's text into natural {language}. "
+                                      "Output only the translation.", effort="low")["text"]
 
     def research(self, query: str, *, depth: str = "deep", model: str = DEFAULT_CHAT_MODEL,
                  account: str | None = None,
@@ -99,6 +112,12 @@ class ChatService:
                 "metrics": {"response_time_ms": elapsed, "upstream_latency_ms": elapsed,
                             "total_results_available": len(results)},
                 "errors": []}
+
+
+def _with_parts(item: dict, parts: list[dict] | None) -> dict:
+    if parts:
+        item["content"] = item["content"] + list(parts)
+    return item
 
 
 def search_results(result: dict) -> list[dict]:

@@ -7,6 +7,8 @@ from openmcp.config import DEFAULT_CHAT_MODEL
 from openmcp.container import Container
 from openmcp.mcp.protocol import Tool, schema
 from openmcp.proxy.models import llm_info
+from openmcp.proxy.openai_chat import text_options
+from openmcp.util.media import content_part
 
 EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 ACCOUNT = {"type": "string", "description": "Hesap kimliği (account_status). Boşsa etkin hesap."}
@@ -14,10 +16,17 @@ ACCOUNT = {"type": "string", "description": "Hesap kimliği (account_status). Bo
 
 def tools(c: Container) -> list[Tool]:
     def chat(args: dict) -> dict:
+        tools = list(args.get("tools") or [])
+        if args.get("web_search"):
+            tools.append({"type": "web_search"})
+        attachments = [content_part(s, allow_paths=c.allows_local_paths)
+                       for s in [*(args.get("images") or []), *(args.get("files") or [])]]
         return c.chat.chat(args["prompt"], account=args.get("account"), system=args.get("system"),
                            model=args.get("model") or DEFAULT_CHAT_MODEL, effort=args.get("effort"),
-                           history=args.get("history"), tools=args.get("tools"),
-                           transport=args.get("transport") or "auto")
+                           history=args.get("history"), tools=tools or None,
+                           transport=args.get("transport") or "auto", attachments=attachments,
+                           max_output_tokens=args.get("max_output_tokens"),
+                           text=text_options(args))
 
     def research(args: dict) -> dict:
         result = c.chat.research(args["query"], depth=args.get("depth") or "deep",
@@ -47,9 +56,20 @@ def tools(c: Container) -> list[Tool]:
         return {k: result[k] for k in ("text", "thread_id", "usage", "seconds")}
 
     return [
-        Tool("chat", "Metin sohbeti (Codex ucu). Çok turlu bağlam için dönen `history`i bir "
-             "sonraki çağrıya ver. `tools` verilirse modelin araç çağrıları `tool_calls`ta döner.",
+        Tool("chat", "LLM sohbeti (API'deki chat completions ile aynı yetenekler): görsel ve dosya "
+             "(PDF vb.) girdisi, araç çağrısı, effort, max_output_tokens, JSON schema çıktısı, "
+             "verbosity, web araması. Çok turlu bağlam için dönen `history`i sonraki çağrıya ver.",
              schema({"prompt": {"type": "string"}, "system": {"type": "string"},
+                     "images": {"type": "array", "items": {"type": "string"},
+                                "description": "Görseller: URL, data URL ya da mutlak yol"},
+                     "files": {"type": "array", "items": {"type": "string"},
+                               "description": "Dosyalar (PDF vb.): URL, data URL ya da mutlak yol"},
+                     "max_output_tokens": {"type": "integer", "minimum": 1},
+                     "response_format": {"type": "object", "description":
+                                         "{type: json_object} ya da {type: json_schema, json_schema: "
+                                         "{name, schema, strict}}"},
+                     "verbosity": {"type": "string", "enum": ["low", "medium", "high"]},
+                     "web_search": {"type": "boolean", "default": False},
                      "model": {"type": "string", "default": DEFAULT_CHAT_MODEL},
                      "effort": {"type": "string", "enum": EFFORTS},
                      "history": {"type": "array", "items": {"type": "object"},

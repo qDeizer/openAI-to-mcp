@@ -77,9 +77,12 @@ def tools(c: Container) -> list[Tool]:
     def listen(args: dict) -> dict:
         data, filename = _audio_source(str(args["audio"]))
         pcm, rate = codec.to_pcm(data, filename)
-        return c.audio.listen(pcm, rate=rate, account=args.get("account"),
-                              language=args.get("language"), prompt=args.get("prompt"),
-                              model=args.get("model"))
+        result = c.audio.listen(pcm, rate=rate, account=args.get("account"),
+                                language=None if args.get("translate") else args.get("language"),
+                                prompt=args.get("prompt"), model=args.get("model"))
+        if args.get("translate"):
+            result["text"] = c.chat.translate(result["text"], str(args.get("target") or "English"))
+        return result
 
     def delete_image(args: dict) -> dict:
         name = str(args.get("name") or "")
@@ -118,6 +121,9 @@ def tools(c: Container) -> list[Tool]:
                      "prompt": {"type": "string", "description": "Bağlam/özel isimler"},
                      "model": {"type": "string", "enum": ["gpt-4o-mini-transcribe",
                                                           "gpt-4o-transcribe", "whisper-1"]},
+                     "translate": {"type": "boolean", "default": False,
+                                   "description": "Transkripti `target` diline çevir (translations)"},
+                     "target": {"type": "string", "default": "English"},
                      "account": ACCOUNT}, ["audio"]),
              listen),
     ]

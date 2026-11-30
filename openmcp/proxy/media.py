@@ -110,9 +110,8 @@ def register(c: Container):
         result = c.audio.listen(pcm, rate=rate, language=None if translate else field.get("language"),
                                 prompt=field.get("prompt"), model=field.get("model"))
         text = result["text"]
-        if translate and text.strip():
-            text = c.chat.chat(text, system="Translate the user's text into natural English. "
-                                            "Output only the translation.", effort="low")["text"]
+        if translate:
+            text = c.chat.translate(text)
         fmt = field.get("response_format") or "json"
         if fmt == "text":
             return Response(200, text.encode(), "text/plain; charset=utf-8")

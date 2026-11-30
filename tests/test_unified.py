@@ -402,6 +402,46 @@ class RealtimeSessionsTests(unittest.TestCase):
             manager.send(sid, text="x")
 
 
+class AttachmentAndChatParityTests(unittest.TestCase):
+    def test_content_part_kinds(self):
+        import base64 as b64
+        import tempfile
+        from pathlib import Path
+        from openmcp.util.media import content_part
+        from tests.helpers import rgb_png
+        png = "data:image/png;base64," + b64.b64encode(rgb_png(2, 2, lambda x, y: (1, 2, 3))).decode()
+        self.assertEqual(content_part(png)["type"], "input_image")
+        self.assertEqual(content_part("https://x.y/a.pdf"), {"type": "input_file", "file_url": "https://x.y/a.pdf"})
+        self.assertEqual(content_part("https://x.y/a.jpg")["type"], "input_image")
+        pdf = content_part("data:application/pdf;base64," + b64.b64encode(b"%PDF").decode())
+        self.assertEqual((pdf["type"], pdf["filename"]), ("input_file", "document.pdf"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "notes.txt"
+            path.write_text("hi")
+            with self.assertRaises(InvalidInput):
+                content_part(str(path))
+            self.assertEqual(content_part(str(path), allow_paths=True)["filename"], "notes.txt")
+
+    def test_chat_service_sends_attachments_limit_and_format(self):
+        from openmcp.codex.chat import ChatService
+        from openmcp.codex.responses import ChatResult
+        responses = Mock()
+        responses.complete.return_value = ChatResult(text="ok")
+        ChatService(responses).chat("soru", attachments=[{"type": "input_image", "image_url": "u"}],
+                                    max_output_tokens=9, text={"format": {"type": "json_object"}})
+        request = responses.complete.call_args.args[0]
+        self.assertEqual(request["input"][-1]["content"][1], {"type": "input_image", "image_url": "u"})
+        self.assertEqual((request["max_output_tokens"], request["text"]["format"]["type"]), (9, "json_object"))
+
+    def test_translate_uses_chat(self):
+        from openmcp.codex.chat import ChatService
+        from openmcp.codex.responses import ChatResult
+        responses = Mock()
+        responses.complete.return_value = ChatResult(text="hello")
+        self.assertEqual(ChatService(responses).translate("merhaba"), "hello")
+        self.assertEqual(ChatService(responses).translate("  "), "  ")
+
+
 class UsageTests(unittest.TestCase):
     def test_summary_and_remaining_percent(self):
         usage = parse_usage({"plan_type": "plus", "rate_limit": {

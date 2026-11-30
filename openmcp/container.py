@@ -39,6 +39,11 @@ class Container:
         self.settings = settings or Settings.from_env()
         self._allow_local_paths = allow_local_paths
 
+    @property
+    def allows_local_paths(self) -> bool:
+        """Yerel dosya yolu kabulü (yalnız stdio MCP/CLI; HTTP sunucusunda kapalı)."""
+        return self._allow_local_paths
+
     # ------------------------------------------------------------------ kimlik
     @cached_property
     def device(self) -> DeviceStore:

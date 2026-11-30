@@ -92,7 +92,8 @@ def build(c: Container, guard: ApiKeyGuard | None = None) -> Mux:
 
 def main(host: str = "127.0.0.1", port: int = 8788) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    container = Container()
+    # Yalnız loopback'te dinlerken yerel dosya yolları kabul edilir (aynı makinedeki istemciler).
+    container = Container(allow_local_paths=host in ("127.0.0.1", "localhost", "::1"))
     container.telemetry.startup()
     threading.Thread(target=container.gallery.prefetch_thumbnails, daemon=True).start()
     guard = ApiKeyGuard.from_env()

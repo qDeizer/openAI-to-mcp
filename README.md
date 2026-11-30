@@ -33,14 +33,14 @@ protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 
 | Yetenek | API (OpenAI/9router biçimi) | MCP aracı |
 | --- | --- | --- |
-| Sohbet (akış, araç çağrısı, görsel/dosya girdisi, `reasoning_effort`, `max_tokens`, `response_format` json_schema, `verbosity`, `reasoning_content`, kaynaklar) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | `chat` |
+| Sohbet (akış, araç çağrısı, görsel/dosya girdisi, `reasoning_effort`, `max_tokens`, `response_format` json_schema, `verbosity`, `reasoning_content`, kaynaklar) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | `chat` (images, files, max_output_tokens, response_format, verbosity, web_search, tools, effort) |
 | Modeller, yetenekler, ayarlar (vision, dosya, araç, effort seviyeleri, varsayılan effort, çıktı sınırı, bağlam, verbosity, aç/kapa) | `GET /v1/models`, `/v1/models/info` (9router), `GET\|PUT\|DELETE /v1/models/{id}/settings` | `models`, `model_settings` |
 | Hızlı web araması | `POST /v1/search` (9router: `results[] + answer`) | `web_search` |
 | Derin araştırma (kaynakçalı rapor, SSE akışı) | `POST /v1/research` (`stream: true`) | `research` |
 | Görsel üret / düzenle / GIF | `POST /v1/images/generations`, `/v1/images/edits` | `generate_image`, `edit_image`, `animate_image` |
 | Galeri | `GET /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
 | TTS | `POST /v1/audio/speech` (wav, pcm, mp3, opus, aac, flac) | `speak` |
-| STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` |
+| STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` (`translate`) |
 | Realtime kalıcı oturum (GA, araç çağrısı, ses, bağlam korunur) | `WS /v1/realtime?model=gpt-realtime` | `realtime_open`, `realtime_send`, `realtime_close` (sunucu soketi açık tutar) |
 | Realtime tek tur (metin/ses + araçlar, araç döngüsü `items` ile) | `POST /v1/realtime/turn` | `realtime` |
 | Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
@@ -184,7 +184,7 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-280 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+283 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
 OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
 çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 
