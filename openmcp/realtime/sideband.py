@@ -89,10 +89,13 @@ class SidebandAgent:
             request = str(json.loads(event.get("arguments") or "{}").get("request") or "").strip()
         except ValueError:
             request = ""
+        started = time.monotonic()
         try:
             result = self._delegate(request, call_id) if request else "İstek anlaşılamadı."
         except Exception as exc:
             result = f"Görev başarısız oldu: {exc}"
+        log.info("sesli oturum %s araç %.1f sn: %s", call_id[-8:], time.monotonic() - started,
+                 request[:80])
         try:
             ws.send(json.dumps({"type": "conversation.item.create", "item": {
                 "type": "function_call_output", "call_id": event.get("call_id"),

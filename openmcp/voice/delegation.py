@@ -23,7 +23,9 @@ MAX_SESSIONS = 64
 
 
 class DelegationRunner:
-    def __init__(self, chat: ChatService, *, model: str = DEFAULT_CHAT_MODEL, effort: str = "medium"):
+    # Sesli sohbette kullanıcı bekliyor: düşük effort (web aramalı devir ~7 sn). Mobil denemede
+    # medium effort'ta sonuç, kullanıcı oturumu kapattıktan sonra hazır olmuştu.
+    def __init__(self, chat: ChatService, *, model: str = DEFAULT_CHAT_MODEL, effort: str = "low"):
         self._chat = chat
         self._model = model
         self._effort = effort
