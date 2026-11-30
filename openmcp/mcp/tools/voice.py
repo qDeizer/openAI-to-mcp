@@ -11,6 +11,8 @@ döndürür → ses istemci↔OpenAI arasında akar.
 from __future__ import annotations
 
 from openmcp.audio import codec
+from openmcp.audio.realtime import VOICE_ALIASES
+from openmcp.audio.realtime import VOICES as TTS_VOICES
 from openmcp.container import Container
 from openmcp.errors import InvalidInput
 from openmcp.mcp.protocol import Tool, ToolResult, schema
@@ -140,7 +142,11 @@ def tools(c: Container) -> list[Tool]:
                      "context": {"type": "string", "description": "Son konuşulanlar"},
                      "session": {"type": "string"}, "model": {"type": "string"}}, ["request"]),
              delegate),
+        Tool("voice_hangup", "voice_session ile açılan realtime çağrısını kapatır (session_id = rtc_…).",
+             schema({"session_id": {"type": "string"}}, ["session_id"]),
+             lambda args: {"status": c.voice.call_action(str(args["session_id"]), "hangup")[0]}),
         Tool("voices", "Sesli oturum ve TTS ses listeleri.", schema({}),
              lambda args: {"realtime": list(REALTIME_VOICES), "live": list(LIVE_VOICES),
-                           "default": DEFAULT_LIVE_VOICE, "tts": "speak aracının `voice` listesi"}),
+                           "default": DEFAULT_LIVE_VOICE, "tts": list(TTS_VOICES),
+                           "tts_aliases": VOICE_ALIASES, "tts_formats": list(codec.OUTPUT_FORMATS)}),
     ]

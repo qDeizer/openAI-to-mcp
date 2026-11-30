@@ -70,6 +70,9 @@ def parse_usage(raw: dict) -> dict:
         "models": raw.get("model_usage") or {},
         "reached_type": raw.get("rate_limit_reached_type"),
     }
+    lefts = [w["left_percent"] for w in (out["primary"], out["secondary"])
+             if w and w.get("left_percent") is not None]
+    out["remaining_percent"] = min(lefts) if lefts else None
     out["summary"] = summary(out)
     return out
 

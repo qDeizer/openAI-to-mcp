@@ -34,20 +34,21 @@ protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 | Yetenek | API (OpenAI/9router biçimi) | MCP aracı |
 | --- | --- | --- |
 | Sohbet (akış, araç çağrısı, görsel/dosya girdisi, `reasoning_effort`, `max_tokens`, `response_format` json_schema, `verbosity`, `reasoning_content`, kaynaklar) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | `chat` (images, files, max_output_tokens, response_format, verbosity, web_search, tools, effort) |
+| Token sayımı | `POST /v1/messages/count_tokens` | `count_tokens` |
 | Modeller, yetenekler, ayarlar (vision, dosya, araç, effort seviyeleri, varsayılan effort, çıktı sınırı, bağlam, verbosity, aç/kapa) | `GET /v1/models`, `/v1/models/info` (9router), `GET\|PUT\|DELETE /v1/models/{id}/settings` | `models`, `model_settings` |
 | Hızlı web araması | `POST /v1/search` (9router: `results[] + answer`) | `web_search` |
 | Derin araştırma (kaynakçalı rapor, SSE akışı) | `POST /v1/research` (`stream: true`) | `research` |
-| Görsel üret / düzenle / GIF | `POST /v1/images/generations`, `/v1/images/edits` | `generate_image`, `edit_image`, `animate_image` |
-| Galeri | `GET /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
+| Görsel üret / düzenle / GIF | `POST /v1/images/generations`, `/v1/images/edits`, `/v1/images/animations` | `generate_image`, `edit_image`, `animate_image` |
+| Galeri | `GET /v1/images`, `GET\|DELETE /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
 | TTS | `POST /v1/audio/speech` (wav, pcm, mp3, opus, aac, flac) | `speak` |
 | STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` (`translate`) |
 | Realtime kalıcı oturum (GA, araç çağrısı, ses, bağlam korunur) | `WS /v1/realtime?model=gpt-realtime` | `realtime_open`, `realtime_send`, `realtime_close` (sunucu soketi açık tutar) |
 | Realtime tek tur (metin/ses + araçlar, araç döngüsü `items` ile) | `POST /v1/realtime/turn` | `realtime` |
 | Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
-| Canlı sesli oturum (ses + LLM + araçlar) | `POST /v1/live/sessions`, web `/voice` | `voice_session` (realtime \| live), `voice_delegate`, `voices` |
+| Canlı sesli oturum (ses + LLM + araçlar) | `POST /v1/live/sessions`, `/v1/realtime/calls[/{id}/hangup]`, `POST /v1/voice/delegate`, web `/voice` | `voice_session` (realtime \| live), `voice_hangup`, `voice_delegate`, `voices` |
 | Kalan kullanım | `GET /v1/usage`, `GET /v1/key/status` (9router) | `usage` |
 | Codex ajanı | `POST /v1/agent` | `agent` |
-| Hesaplar | `GET /v1/accounts`, `POST /v1/accounts/{id}/activate\|refresh` | `account_status`, `use_account`, `refresh_account`, `login`, `login_status`, `import_account`, `remove_account` |
+| Hesaplar | `GET /v1/accounts`, `POST /v1/accounts/{id}/activate\|refresh`, `DELETE /v1/accounts/{id}`, `POST /v1/accounts/import`, `POST /v1/accounts/login`, `GET /v1/accounts/login/{state}` | `account_status`, `use_account`, `refresh_account`, `login`, `login_status`, `import_account`, `remove_account` |
 
 ## Model ayarları
 
@@ -62,6 +63,9 @@ model listelenmez.
 ```bash
 curl -X PUT localhost:8788/v1/models/gpt-6-luna/settings -d '{"default_effort":"low","max_output_tokens":2000,"vision":false}'
 ```
+
+Eşitlik `tests/test_parity.py` ile korunur: her yetenek için API rotası ve MCP aracı kayıtlı
+olmalıdır; birine eklenip diğerine eklenmeyen özellik testi kırar.
 
 ## Canlı ses + LLM aynı sohbette (ChatGPT sesli modu gibi)
 
@@ -184,7 +188,7 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-283 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+285 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
 OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
 çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 

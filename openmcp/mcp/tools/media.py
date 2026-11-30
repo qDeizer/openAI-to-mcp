@@ -11,6 +11,7 @@ from openmcp.container import Container
 from openmcp.errors import InvalidInput
 from openmcp.images.gif import LAYOUTS
 from openmcp.mcp.protocol import Tool, ToolResult, schema
+from openmcp.proxy.media import subtitles
 from openmcp.util.media import decode_data_url, is_data_url
 
 ACCOUNT = {"type": "string", "description": "Hesap kimliği. Boşsa etkin hesap."}
@@ -82,6 +83,8 @@ def tools(c: Container) -> list[Tool]:
                                 prompt=args.get("prompt"), model=args.get("model"))
         if args.get("translate"):
             result["text"] = c.chat.translate(result["text"], str(args.get("target") or "English"))
+        if args.get("response_format") in ("srt", "vtt"):
+            result["subtitles"] = subtitles(result["text"], result["seconds"], args["response_format"])
         return result
 
     def delete_image(args: dict) -> dict:
@@ -121,6 +124,8 @@ def tools(c: Container) -> list[Tool]:
                      "prompt": {"type": "string", "description": "Bağlam/özel isimler"},
                      "model": {"type": "string", "enum": ["gpt-4o-mini-transcribe",
                                                           "gpt-4o-transcribe", "whisper-1"]},
+                     "response_format": {"type": "string", "enum": ["json", "srt", "vtt"],
+                                         "default": "json"},
                      "translate": {"type": "boolean", "default": False,
                                    "description": "Transkripti `target` diline çevir (translations)"},
                      "target": {"type": "string", "default": "English"},

@@ -6,6 +6,7 @@ from openmcp.codex.responses import TRANSPORTS
 from openmcp.config import DEFAULT_CHAT_MODEL
 from openmcp.container import Container
 from openmcp.mcp.protocol import Tool, schema
+from openmcp.proxy import anthropic
 from openmcp.proxy.models import llm_info
 from openmcp.proxy.openai_chat import text_options
 from openmcp.util.media import content_part
@@ -104,6 +105,10 @@ def tools(c: Container) -> list[Tool]:
              "yenilenme zamanı, kredi ve tek satır özet.",
              schema({"account": ACCOUNT, "fresh": {"type": "boolean", "default": False}}),
              lambda args: c.usage.usage(args.get("account"), fresh=bool(args.get("fresh")))),
+        Tool("count_tokens", "Yaklaşık token sayımı (Anthropic `messages/count_tokens` ile aynı).",
+             schema({"messages": {"type": "array", "items": {"type": "object"}},
+                     "system": {"type": "string"}, "tools": {"type": "array"}}, ["messages"]),
+             lambda args: anthropic.count_tokens(args)),
         Tool("models", "Modeller ve yetenekleri: vision, dosya, araç, effort seviyeleri, bağlam "
              "penceresi, çıktı sınırı (9router `models/info` biçimi).",
              schema({"model": {"type": "string", "description": "Boşsa hepsi"}}),

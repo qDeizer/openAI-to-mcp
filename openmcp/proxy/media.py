@@ -4,6 +4,8 @@
                                      output_compression, response_format: b64_json|url}
     POST /v1/images/edits           multipart (image / image[], prompt, …) ya da
                                     JSON {images: [{image_url}], prompt, …}
+    POST /v1/images/animations      {prompt, frames, frame_delay, images?} → animasyonlu GIF
+    GET  /v1/images                 galeri (?limit, ?q)   ·   GET|DELETE /v1/images/{ad}
     POST /v1/audio/speech           {input, voice, instructions, speed, response_format}
     POST /v1/audio/transcriptions   multipart (file, model, language, prompt, response_format)
     POST /v1/audio/translations     multipart (file) → İngilizce metin
@@ -60,6 +62,7 @@ def register(c: Container):
             "background": body.get("background") or "auto",
             "format": _FORMAT_ALIASES.get(fmt, fmt),
             "compression": body.get("output_compression"), "references": references,
+            "frames": body.get("frames"), "frame_delay": body.get("frame_delay"),
             "account": body.get("account") or body.get("user_account")})
         produced = c.images.produce(spec)
         as_url = body.get("response_format") == "url"
@@ -87,6 +90,24 @@ def register(c: Container):
         if not images:
             raise InvalidInput("Düzenleme için en az bir `image` gerekli")
         return produce(r, body, images)
+
+    def animations(r: Request) -> Response:
+        body, images = _fields(r)
+        return produce(r, {**body, "output_format": "gif"}, images)
+
+    def gallery(r: Request) -> Response:
+        try:
+            limit = max(1, min(500, int(r.arg("limit", "40"))))
+        except ValueError:
+            raise InvalidInput("`limit` sayı olmalı") from None
+        items = c.gallery.items(limit, r.arg("q"))
+        return Response.json({"object": "list", "data": [
+            {**item, "url": f"{base_url(r)}/img/{item['name']}"} for item in items]})
+
+    def delete_image(r: Request) -> Response:
+        if not c.gallery.delete(r.params["name"]):
+            return Response.json({"error": {"message": "bulunamadı"}}, 404)
+        return Response.json({"deleted": True, "name": r.params["name"]})
 
     # ------------------------------------------------------------------ ses
     def speech(r: Request) -> Response:
@@ -116,7 +137,7 @@ def register(c: Container):
         if fmt == "text":
             return Response(200, text.encode(), "text/plain; charset=utf-8")
         if fmt in ("srt", "vtt"):
-            return Response(200, _subtitles(text, result["seconds"], fmt).encode(),
+            return Response(200, subtitles(text, result["seconds"], fmt).encode(),
                             "text/plain; charset=utf-8")
         usage = {"type": "duration", "seconds": result["seconds"]}
         if fmt == "verbose_json":
@@ -144,6 +165,9 @@ def register(c: Container):
         for prefix in ("/v1", ""):
             router.add("POST", f"{prefix}/images/generations", generations)
             router.add("POST", f"{prefix}/images/edits", edits)
+            router.add("POST", f"{prefix}/images/animations", animations)
+            router.add("GET", f"{prefix}/images", gallery)
+            router.add("DELETE", f"{prefix}/images/{{name}}", delete_image)
             router.add("POST", f"{prefix}/audio/speech", speech)
             router.add("POST", f"{prefix}/audio/transcriptions", transcribe)
             router.add("POST", f"{prefix}/audio/translations", lambda r: transcribe(r, translate=True))
@@ -152,7 +176,7 @@ def register(c: Container):
     return register_routes
 
 
-def _subtitles(text: str, seconds: float, fmt: str) -> str:
+def subtitles(text: str, seconds: float, fmt: str) -> str:
     def stamp(t: float) -> str:
         h, rem = divmod(t, 3600)
         m, s = divmod(rem, 60)
