@@ -72,9 +72,28 @@ def to_pcm(data: bytes, filename: str | None = None) -> tuple[bytes, int]:
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         decoded = _wav_pcm(data)
         if decoded:
-            return decoded
+            # Realtime en fazla 24 kHz kabul eder; iPhone 44.1/48 kHz kaydeder (mobil Hermes).
+            return (decoded[0] if decoded[1] == SAMPLE_RATE
+                    else resample(decoded[0], decoded[1], SAMPLE_RATE)), SAMPLE_RATE
     pcm = _ffmpeg(["-i", "pipe:0", "-f", "s16le", "-ac", "1", "-ar", str(SAMPLE_RATE), "pipe:1"], data)
     return pcm, SAMPLE_RATE
+
+
+def resample(pcm: bytes, src: int, dst: int = SAMPLE_RATE) -> bytes:
+    """Mono PCM16 doğrusal örnekleme hızı dönüşümü (konuşma için yeterli, bağımlılıksız)."""
+    if src == dst or not pcm:
+        return pcm
+    samples = struct.unpack(f"<{len(pcm) // 2}h", pcm[:len(pcm) // 2 * 2])
+    count = max(1, int(len(samples) * dst / src))
+    step, last, out = src / dst, len(samples) - 1, []
+    for i in range(count):
+        pos = i * step
+        j = int(pos)
+        frac = pos - j
+        a = samples[min(j, last)]
+        b = samples[min(j + 1, last)]
+        out.append(int(a + (b - a) * frac))
+    return struct.pack(f"<{len(out)}h", *out)
 
 
 def pcm_to_wav(pcm: bytes, rate: int = SAMPLE_RATE) -> bytes:

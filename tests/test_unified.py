@@ -93,8 +93,13 @@ class CodecTests(unittest.TestCase):
 
     def test_stereo_wav_is_downmixed(self):
         frames = struct.pack("<4h", 100, 300, -50, 50)
-        pcm, rate = codec.to_pcm(self._wav(2, frames))
-        self.assertEqual((struct.unpack("<2h", pcm), rate), ((200, 0), 16000))
+        pcm, rate = codec.to_pcm(self._wav(2, frames, rate=24000))
+        self.assertEqual((struct.unpack("<2h", pcm), rate), ((200, 0), 24000))
+
+    def test_non_24k_wav_is_resampled(self):
+        frames = struct.pack("<8h", 0, 0, 100, 100, 200, 200, 300, 300)
+        pcm, rate = codec.to_pcm(self._wav(2, frames, rate=48000))
+        self.assertEqual((rate, struct.unpack("<2h", pcm)), (24000, (0, 200)))
 
     def test_raw_pcm_and_wav_roundtrip(self):
         self.assertEqual(codec.to_pcm(b"\x01\x02", "x.pcm"), (b"\x01\x02", 24000))
