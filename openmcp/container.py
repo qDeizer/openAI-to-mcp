@@ -25,6 +25,7 @@ from openmcp.images.service import ImageService
 from openmcp.realtime.live import VoiceSessions
 from openmcp.realtime.relay import RealtimeRelay
 from openmcp.realtime.sideband import SidebandAgent
+from openmcp.realtime.sessions import RealtimeSessions
 from openmcp.realtime.turn import RealtimeTurn
 from openmcp.realtime.upstream import RealtimeUpstream
 from openmcp.voice.delegation import DelegationRunner
@@ -143,6 +144,10 @@ class Container:
         return RealtimeTurn(self.realtime)
 
     @cached_property
+    def realtime_sessions(self) -> RealtimeSessions:
+        return RealtimeSessions(self.realtime)
+
+    @cached_property
     def relay(self) -> RealtimeRelay:
         return RealtimeRelay(self.realtime)
 
@@ -151,4 +156,7 @@ class Container:
         return DelegationRunner(self.chat)
 
     def close(self) -> None:
-        """Kapanışta bırakılacak kaynak yok; arayüzler için ortak kanca."""
+        """Açık realtime oturumlarını kapatır."""
+        if "realtime_sessions" in self.__dict__:
+            for item in self.realtime_sessions.list():
+                self.realtime_sessions.close(item["session_id"])

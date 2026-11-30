@@ -41,7 +41,7 @@ protokolü `openai-insecure-api-key.<anahtar>` zorunlu).
 | Galeri | `GET /v1/images/{ad}` | `list_gallery`, `get_image`, `delete_image` |
 | TTS | `POST /v1/audio/speech` (wav, pcm, mp3, opus, aac, flac) | `speak` |
 | STT / çeviri | `POST /v1/audio/transcriptions`, `/v1/audio/translations` (json, text, verbose_json, srt, vtt) | `listen` |
-| Realtime (GA, araç çağrısı, VAD) | `WS /v1/realtime?model=gpt-realtime` (kalıcı soket) | — |
+| Realtime kalıcı oturum (GA, araç çağrısı, ses, bağlam korunur) | `WS /v1/realtime?model=gpt-realtime` | `realtime_open`, `realtime_send`, `realtime_close` (sunucu soketi açık tutar) |
 | Realtime tek tur (metin/ses + araçlar, araç döngüsü `items` ile) | `POST /v1/realtime/turn` | `realtime` |
 | Realtime WebRTC + sideband | `POST /v1/realtime/calls`, `WS /v1/realtime?call_id=` | — |
 | Canlı sesli oturum (ses + LLM + araçlar) | `POST /v1/live/sessions`, web `/voice` | `voice_session` (realtime \| live), `voice_delegate`, `voices` |
@@ -164,7 +164,7 @@ openmcp/
   images/      raster (PNG/palet), gif (sprite sheet→GIF), client (uç zarfı), gallery, service
   audio/       realtime (TTS/STT), codec (her biçim ↔ PCM16, ffmpeg)
   realtime/    upstream (ChatGPT kimliğiyle HTTP/WS), live (oturumlar), sideband (sunucu devretmesi),
-               relay (WS), turn (tek tur realtime, MCP)
+               relay (WS), turn (tek tur), sessions (MCP için kalıcı realtime oturumları)
   voice/       DelegationRunner (sesli devirleri LLM'e yaptırır, web araması açık)
   mcp/         protocol (araçtan bağımsız JSON-RPC), http (Streamable HTTP), tools/<grup>.py, server
   web/         http_app (yönlendirici, akış, WebSocket, multipart), websocket, routes, static/
@@ -184,7 +184,7 @@ openmcp/
 python -m unittest discover -s tests -t .
 ```
 
-279 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
+280 çevrimdışı test: görsel/GIF, olay ayrıştırma (kaynak ve akıl yürütme dahil),
 OpenAI/Anthropic çevirisi, hesap ve token yenileme, MCP (stdio ve HTTP), WebSocket
 çerçeveleri, multipart, ses kodeki, API anahtarı koruması, realtime/live yardımcıları.
 

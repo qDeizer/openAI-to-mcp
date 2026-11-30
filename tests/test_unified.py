@@ -2,6 +2,7 @@
 chat seçenekleri, API anahtarı koruması, MCP HTTP taşıması, realtime/live yardımcıları."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import struct
@@ -343,6 +344,62 @@ class RealtimeTurnTests(unittest.TestCase):
         from openmcp.realtime.turn import RealtimeTurn
         with self.assertRaises(InvalidInput):
             RealtimeTurn(Mock()).run()
+
+
+class RealtimeSessionsTests(unittest.TestCase):
+    def _manager(self, replies):
+        import queue as q
+        from openmcp.realtime.sessions import RealtimeSessions
+        incoming = q.Queue()
+
+        class FakeWS:
+            def __init__(self):
+                self.sent = []
+
+            def send(self, raw):
+                self.sent.append(json.loads(raw))
+                for event in replies.get(self.sent[-1]["type"], []):
+                    incoming.put(json.dumps(event))
+
+            def __iter__(self):
+                while True:
+                    item = incoming.get()
+                    if item is None:
+                        return
+                    yield item
+
+            def close(self):
+                incoming.put(None)
+
+        ws = FakeWS()
+        up = Mock()
+        up.connect.return_value = ws
+        return RealtimeSessions(up), ws
+
+    def test_open_send_tool_loop_and_close(self):
+        audio = base64.b64encode(b"\x00\x00" * 10).decode()
+        manager, ws = self._manager({
+            "session.update": [{"type": "session.updated"}],
+            "response.create": [
+                {"type": "response.output_audio.delta", "delta": audio},
+                {"type": "response.output_audio_transcript.delta", "delta": "Merhaba"},
+                {"type": "response.function_call_arguments.done", "call_id": "c1", "name": "f",
+                 "arguments": "{}"},
+                {"type": "response.done"}]})
+        opened = manager.open(tools=[{"name": "f"}])
+        sid = opened["session_id"]
+        self.assertIn("session.updated", opened["event_types"])
+        out = manager.send(sid, text="selam", function_outputs=[{"call_id": "c0", "output": {"a": 1}}])
+        self.assertEqual((out["text"], out["function_calls"][0]["name"]), ("Merhaba", "f"))
+        self.assertTrue(out["audio_wav"].startswith(b"RIFF"))
+        kinds = [e["type"] for e in ws.sent]
+        self.assertEqual(kinds[-3:], ["conversation.item.create", "conversation.item.create",
+                                       "response.create"])
+        self.assertEqual(ws.sent[1]["item"]["output"], '{"a": 1}')
+        self.assertEqual(manager.list()[0]["session_id"], sid)
+        manager.close(sid)
+        with self.assertRaises(InvalidInput):
+            manager.send(sid, text="x")
 
 
 class UsageTests(unittest.TestCase):

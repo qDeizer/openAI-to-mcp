@@ -60,7 +60,53 @@ def tools(c: Container) -> list[Tool]:
         out = ToolResult.json(result)
         return out.binary("audio", wav, "audio/wav") if wav else out
 
+    def with_audio(result: dict) -> ToolResult:
+        wav = result.pop("audio_wav", None)
+        out = ToolResult.json(result)
+        return out.binary("audio", wav, "audio/wav") if wav else out
+
+    def rt_open(args: dict) -> ToolResult:
+        return with_audio(c.realtime_sessions.open(
+            model=args.get("model") or "gpt-realtime", instructions=args.get("instructions"),
+            voice=args.get("voice"), tools=args.get("tools"), output=args.get("output") or "text",
+            account=args.get("account")))
+
+    def rt_send(args: dict) -> ToolResult:
+        audio = None
+        if args.get("audio"):
+            data, name = _audio_source(str(args["audio"]))
+            audio = codec.to_pcm(data, name)[0]
+        return with_audio(c.realtime_sessions.send(
+            str(args["session_id"]), text=args.get("text"), audio_pcm=audio,
+            function_outputs=args.get("function_outputs"), events=args.get("events"),
+            respond=args.get("respond", True), wait_for=args.get("wait_for", "response.done"),
+            timeout=float(args.get("timeout") or 90)))
+
     return [
+        Tool("realtime_open", "Kalıcı realtime oturumu açar (sunucu WebSocket'i açık tutar; bağlam "
+             "çağrılar boyunca korunur, 10 dk boşta kalınca kapanır). `session_id` döner.",
+             schema({"instructions": {"type": "string"}, "voice": {"type": "string"},
+                     "tools": {"type": "array", "items": {"type": "object"},
+                               "description": "[{name, description, parameters}]"},
+                     "output": {"type": "string", "enum": ["text", "audio"], "default": "text"},
+                     "model": {"type": "string"}, "account": {"type": "string"}}),
+             rt_open),
+        Tool("realtime_send", "Açık realtime oturumuna metin, ses, araç sonucu ya da ham GA olayları "
+             "yollar; `wait_for` olayı (varsayılan response.done) gelene dek yanıtı toplar: metin, "
+             "ses, function_calls, transkript.",
+             schema({"session_id": {"type": "string"}, "text": {"type": "string"},
+                     "audio": {"type": "string", "description": "Ses: yol, data URL ya da base64"},
+                     "function_outputs": {"type": "array", "items": {"type": "object"},
+                                          "description": "[{call_id, output}]"},
+                     "events": {"type": "array", "items": {"type": "object"},
+                                "description": "Ham GA istemci olayları (session.update vb.)"},
+                     "respond": {"type": "boolean", "default": True},
+                     "wait_for": {"type": "string", "default": "response.done"},
+                     "timeout": {"type": "number", "default": 90}}, ["session_id"]),
+             rt_send),
+        Tool("realtime_close", "Realtime oturumunu kapatır.",
+             schema({"session_id": {"type": "string"}}, ["session_id"]),
+             lambda args: c.realtime_sessions.close(str(args["session_id"]))),
         Tool("realtime", "Realtime modelle tek tur (istek/yanıt): metin ya da ses girdisi, isteğe "
              "bağlı araçlar. Model araç çağırırsa `function_calls` döner; sonuçları "
              "{type: function_call_output, call_id, output} olarak dönen `items`'a ekleyip yeniden "

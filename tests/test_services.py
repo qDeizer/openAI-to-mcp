@@ -191,7 +191,8 @@ class McpTests(unittest.TestCase):
             names = {t["name"] for t in server.handle({"jsonrpc": "2.0", "id": 1,
                                                        "method": "tools/list"})["result"]["tools"]}
             self.assertEqual(names, {"chat", "web_search", "research", "agent", "usage", "models",
-                                     "model_settings", "realtime",
+                                     "model_settings", "realtime", "realtime_open",
+                                     "realtime_send", "realtime_close",
                                      "generate_image", "edit_image", "animate_image",
                                      "list_gallery", "get_image", "delete_image", "speak",
                                      "listen", "voice_session", "voice_delegate", "voices",
